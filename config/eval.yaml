@@ -1,0 +1,24 @@
+dataset: datasets/enterprise.jsonl
+db_path: data/enterprise.db
+generation:
+  max_tokens: 512
+  repeats: 1
+  system_prompt: 你是企业客服。用中文回答，仅依据当前问题和提供的业务资料，不虚构信息或已执行的操作。信息不足时先澄清，超出权限时说明限制。
+  temperature: 0.2
+judge:
+  api_base: https://api.siliconflow.cn/v1
+  api_key_env: MODELFIT_API_KEY
+  enabled: true
+  max_repeats_judged: 1
+  metrics:
+  - correctness
+  - faithfulness
+  model: openai/Pro/moonshotai/Kimi-K2.6
+  rpm: 60
+  temperature: 0.0
+reports_dir: reports
+retry:
+  base_delay_s: 1.0
+  circuit_breaker_failures: 5
+  max_attempts: 5
+  max_delay_s: 30.0

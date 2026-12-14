@@ -1,0 +1,8 @@
+.env*
+.streamlit/secrets.toml
+data/*
+!data/native_evaluation.json
+!data/public_sample.sql
+__pycache__/
+*.log
+.venv/

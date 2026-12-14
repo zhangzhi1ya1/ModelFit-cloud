@@ -1,0 +1,38 @@
+dataset: datasets/fashion_native.jsonl
+db_path: data/modelfit_native.db
+drift:
+  baseline: rolling
+  bonferroni: true
+  bootstrap_samples: 2000
+  category_quality_threshold: 0.2
+  confidence: 0.95
+  cost_threshold: 0.25
+  latency_threshold: 0.5
+  min_prompts: 5
+  quality_threshold: 0.1
+  rate_threshold: 0.1
+  rolling_k: 3
+  rolling_stat: mean
+  seed: 1234
+generation:
+  max_tokens: 512
+  repeats: 1
+  system_prompt: 你是甜虾派客服。只依据知识库回答；缺信息先主动澄清；未知或越权问题转人工审核；不得擅自承诺退款、赔偿、额外优惠、库存或到货日。尺码先询问身高体重、净胸围/腰围及松紧偏好；仅有身高体重时可按知识库先建议两个尺码，同时明确不能据此确定尺码并继续澄清。穿洗后的非质量退货不能受理。用中文亲切回答，可自然称呼亲亲、使用哦或呢，避免过度卖萌。不要索取密码或验证码。
+  temperature: 0.2
+judge:
+  api_base: https://api.siliconflow.cn/v1
+  api_key_env: MODELFIT_API_KEY
+  enabled: true
+  max_repeats_judged: 1
+  metrics:
+  - correctness
+  - faithfulness
+  model: openai/Pro/moonshotai/Kimi-K2.6
+  rpm: 60
+  temperature: 0.0
+reports_dir: reports
+retry:
+  base_delay_s: 1.0
+  circuit_breaker_failures: 5
+  max_attempts: 5
+  max_delay_s: 30.0

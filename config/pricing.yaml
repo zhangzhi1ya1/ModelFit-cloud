@@ -1,0 +1,133 @@
+prices:
+  gemini/gemini-3.1-flash-lite:
+    checked_on: 2026-11-03
+    free_tier: true
+    input_per_1m: 0.25
+    output_per_1m: 1.5
+    source_url: https://aistudio.google.com/docs/pricing
+  gemini/gemini-3.5-flash-lite:
+    checked_on: 2026-11-03
+    free_tier: true
+    input_per_1m: 0.3
+    output_per_1m: 2.5
+    source_url: https://aistudio.google.com/docs/pricing
+  groq/openai/gpt-oss-120b:
+    checked_on: 2026-11-03
+    free_tier: true
+    input_per_1m: 0.15
+    output_per_1m: 0.6
+    source_url: https://console.groq.com/docs/models
+  groq/openai/gpt-oss-20b:
+    checked_on: 2026-11-03
+    free_tier: true
+    input_per_1m: 0.075
+    output_per_1m: 0.3
+    source_url: https://console.groq.com/docs/models
+  groq/qwen/qwen3.8-27b:
+    checked_on: 2026-11-03
+    free_tier: true
+    input_per_1m: 0.8
+    output_per_1m: 4.0
+    source_url: https://console.groq.com/docs/models
+  mock/demo-1:
+    checked_on: 2026-12-12
+    free_tier: true
+    input_per_1m: 0.1
+    output_per_1m: 0.2
+    source_url: fictional-demo-price-not-a-provider-quote
+  mock/demo-2:
+    checked_on: 2026-12-12
+    free_tier: true
+    input_per_1m: 0.3
+    output_per_1m: 0.6
+    source_url: fictional-demo-price-not-a-provider-quote
+  mock/demo-3:
+    checked_on: 2026-12-12
+    free_tier: true
+    input_per_1m: 0.05
+    output_per_1m: 0.1
+    source_url: fictional-demo-price-not-a-provider-quote
+  mock/fast:
+    checked_on: 2026-11-03
+    free_tier: true
+    input_per_1m: 0.075
+    output_per_1m: 0.3
+    source_url: synthetic
+  mock/good:
+    checked_on: 2026-11-03
+    free_tier: true
+    input_per_1m: 0.3
+    output_per_1m: 2.5
+    source_url: synthetic
+  mock/local:
+    checked_on: 2026-11-03
+    free_tier: true
+    input_per_1m: null
+    output_per_1m: null
+    source_url: synthetic
+  ollama_chat/llama3.2:1b:
+    checked_on: 2026-11-03
+    free_tier: true
+    input_per_1m: null
+    output_per_1m: null
+    source_url: https://ollama.com/library/llama3.2
+  openai/ByteDance-Seed/Seed-OSS-36B-Instruct:
+    checked_on: 2026-12-12
+    free_tier: false
+    input_per_1m: 0.20833333333333331
+    output_per_1m: 0.5555555555555556
+    source_url: https://www.siliconflow.cn/pricing
+  openai/Pro/moonshotai/Kimi-K2.6:
+    checked_on: 2026-12-13
+    free_tier: false
+    input_per_1m: 0.9027777777777778
+    output_per_1m: 3.75
+    source_url: https://www.siliconflow.cn/pricing
+  openai/Qwen/Qwen2.5-7B-Instruct:
+    checked_on: 2026-12-12
+    free_tier: true
+    input_per_1m: 0.0
+    output_per_1m: 0.0
+    source_url: https://www.siliconflow.cn/pricing
+  openai/Qwen/Qwen3-8B:
+    checked_on: 2026-12-12
+    free_tier: true
+    input_per_1m: 0
+    output_per_1m: 0
+    source_url: https://www.siliconflow.cn/pricing
+  openai/Qwen/Qwen3.5-4B:
+    checked_on: 2026-12-12
+    free_tier: true
+    input_per_1m: 0
+    output_per_1m: 0
+    source_url: https://www.siliconflow.cn/pricing
+  openai/THUDM/GLM-4-9B-0414:
+    checked_on: 2026-12-12
+    free_tier: true
+    input_per_1m: 0.0
+    output_per_1m: 0.0
+    source_url: https://www.siliconflow.cn/pricing
+  openai/deepseek-ai/DeepSeek-V3:
+    checked_on: 2026-12-12
+    free_tier: false
+    input_per_1m: 0.2777777777777778
+    output_per_1m: 1.1111111111111112
+    source_url: https://www.siliconflow.cn/pricing
+  openai/gemma4:31b:
+    checked_on: 2026-11-03
+    free_tier: false
+    input_per_1m: 0.14
+    output_per_1m: 0.4
+    source_url: https://ollama.com/pricing
+  openai/inclusionAI/Ling-flash-2.0:
+    checked_on: 2026-12-12
+    free_tier: false
+    input_per_1m: 0.1388888888888889
+    output_per_1m: 0.5555555555555556
+    source_url: https://www.siliconflow.cn/pricing
+  openai/meituan-longcat/LongCat-2.0:
+    checked_on: 2026-12-12
+    free_tier: false
+    input_per_1m: 0.6944444444444444
+    output_per_1m: 2.7777777777777777
+    source_url: https://www.siliconflow.cn/pricing

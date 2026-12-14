@@ -1,0 +1,17 @@
+Third-party software notice
+
+This distribution includes code from llm-drift-monitor.
+Source: https://github.com/manojamaravadhi/llm-drift-monitor
+Copyright (c) 2026 manojamaravadhi
+Licensed under the MIT License; see LICENSE for the full text.
+
+Chinese single-turn adaptations of Sierra tau-bench airline and retail tasks/policies.
+Copyright (c) 2024 Sierra. MIT, see docs/LICENSE-TAU-BENCH.txt.
+https://github.com/sierra-research/tau-bench/tree/59a200c6d575d595120f1cb70fea53cef0632f6b
+
+Cost-quality frontier function from AgentOptimizer/agentopt scripts/make_frontier_data.py
+Apache-2.0, see docs/LICENSE-AGENTOPT.txt. ModelFit supplies filtered, sorted inputs.
+https://github.com/AgentOptimizer/agentopt/tree/8572ddd68d125bddce68a8ccab64d4a9c49b6f38
+
+Design reference only (no code copied): KarthikNA/Model-Router router/scorer.py
+https://github.com/KarthikNA/Model-Router/tree/18a498622d06f9daab583c7221f5451921fe4592

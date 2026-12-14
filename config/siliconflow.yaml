@@ -1,0 +1,88 @@
+models:
+- api_base: https://api.siliconflow.cn/v1
+  api_key_env: MODELFIT_API_KEY
+  enabled: true
+  model: openai/deepseek-ai/DeepSeek-V3
+  name: DeepSeek-V3
+  provider: openai_compatible
+  rpm: 20
+  stream: true
+  timeout_s: 60
+- api_base: https://api.siliconflow.cn/v1
+  api_key_env: MODELFIT_API_KEY
+  enabled: true
+  model: openai/Qwen/Qwen2.5-7B-Instruct
+  name: Qwen2.5-7B-Instruct
+  provider: openai_compatible
+  rpm: 20
+  stream: true
+  timeout_s: 60
+- api_base: https://api.siliconflow.cn/v1
+  api_key_env: MODELFIT_API_KEY
+  enabled: true
+  model: openai/THUDM/GLM-4-9B-0414
+  name: GLM-4-9B-0414
+  provider: openai_compatible
+  rpm: 20
+  stream: true
+  timeout_s: 60
+- api_base: https://api.siliconflow.cn/v1
+  api_key_env: MODELFIT_API_KEY
+  enabled: false
+  model: openai/Qwen/Qwen3-8B
+  name: Qwen3-8B-非思考
+  params:
+    extra_body:
+      enable_thinking: false
+  provider: openai_compatible
+  rpm: 20
+  stream: true
+  timeout_s: 60
+- api_base: https://api.siliconflow.cn/v1
+  api_key_env: MODELFIT_API_KEY
+  enabled: false
+  model: openai/Qwen/Qwen3.5-4B
+  name: Qwen3.5-4B-非思考
+  params:
+    extra_body:
+      enable_thinking: false
+  provider: openai_compatible
+  rpm: 20
+  stream: true
+  timeout_s: 60
+- api_base: https://api.siliconflow.cn/v1
+  api_key_env: MODELFIT_API_KEY
+  enabled: true
+  model: openai/ByteDance-Seed/Seed-OSS-36B-Instruct
+  name: Seed-OSS-36B-Instruct
+  params:
+    extra_body:
+      enable_thinking: false
+  provider: openai_compatible
+  rpm: 20
+  stream: true
+  timeout_s: 60
+- api_base: https://api.siliconflow.cn/v1
+  api_key_env: MODELFIT_API_KEY
+  enabled: true
+  model: openai/inclusionAI/Ling-flash-2.0
+  name: Ling-flash-2.0
+  params:
+    extra_body:
+      enable_thinking: false
+  provider: openai_compatible
+  rpm: 20
+  stream: true
+  timeout_s: 60
+- api_base: https://api.siliconflow.cn/v1
+  api_key_env: MODELFIT_API_KEY
+  enabled: true
+  model: openai/meituan-longcat/LongCat-2.0
+  name: LongCat-2.0
+  params:
+    extra_body:
+      enable_thinking: false
+  provider: openai_compatible
+  rpm: 20
+  stream: true
+  timeout_s: 60
