@@ -23,7 +23,7 @@ from llmdrift.uploads import parse_upload, build_items, template, SCENES, FIELDS
 from selection import DEFAULT, get_data
 from presentation import model_name, text_zh
 
-st.set_page_config(page_title="模型优选 · 企业智能文本客服",layout="wide")
+st.set_page_config(page_title="ModelFit",layout="wide")
 st.markdown("""<style>
 .block-container{padding-top:3.3rem;max-width:1480px;padding-bottom:5rem}
 [data-testid="stSidebar"]{background:#edf2f7}
@@ -77,7 +77,7 @@ def inventory():
 catalog,drafts=inventory()
 route=st.session_state.get("route","new")
 with st.sidebar:
-    st.markdown("## 模型优选")
+    st.markdown("## ModelFit")
     st.caption("企业智能文本客服 · 评测与选型")
     if st.button("新建评测",type="primary" if route=="new" else "secondary",use_container_width=True):
         go("new")
