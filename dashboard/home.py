@@ -35,7 +35,7 @@ body,p,input,textarea,button{font-family:"Microsoft YaHei","PingFang SC",sans-se
 [data-testid="stFileUploaderDropzoneInstructions"]>div>span{font-size:0}
 [data-testid="stFileUploaderDropzoneInstructions"]>div>span:after{content:"拖拽文件到此处";font-size:16px}
 [data-testid="stFileUploaderDropzoneInstructions"] small{font-size:0}
-[data-testid="stFileUploaderDropzoneInstructions"] small:after{content:"支持表格、逗号分隔文本和逐行记录文件";font-size:13px}
+[data-testid="stFileUploaderDropzoneInstructions"] small:after{content:"或点击右侧按钮上传";font-size:13px}
 [data-testid="stFileUploaderDropzone"] button{font-size:0}
 [data-testid="stFileUploaderDropzone"] button:after{content:"选择文件";font-size:16px}
 [data-testid="stElementToolbar"],#MainMenu,[data-testid="stToolbar"]{display:none}
@@ -226,30 +226,70 @@ st.title("新建文本客服评测")
 st.subheader("01　项目命名")
 name=st.text_input("项目名称",value="文本客服选型",max_chars=80)
 industry="未指定"  # Keep the saved plan compatible with existing readers.
-st.subheader("02　上传企业知识库与评测集")
-kb=st.file_uploader("企业知识库（必填，UTF-8 TXT/MD）",type=["txt","md"],key="knowledge")
-if not kb:
-    st.stop()
-try:
-    knowledge=kb.getvalue().decode("utf-8-sig").strip()
-    if not knowledge or len(knowledge)>30000:
-        raise ValueError()
-except (UnicodeError,ValueError):
-    st.error("知识库须为非空UTF-8文本，最多30000字；请先检查模型上下文容量。")
-    st.stop()
-st.download_button("下载表格模板与填写说明",template("xlsx"),"文本客服评测模板.xlsx")
-st.caption("请填写30道题，问题和参考答案必填；客观字符串规则选填。")
-upload=st.file_uploader("企业文本评测集（必填）",type=["xlsx","csv","jsonl"])
-if not upload:
+st.subheader("02　企业知识库")
+knowledge_template="""企业知识库
+请将方括号中的提示替换为真实资料，删除不适用的条目和本行说明。
+
+一、业务范围
+[企业提供哪些产品或服务？适用哪些客户、地区和渠道？]
+
+二、产品与服务
+[逐项填写名称、价格、计费单位、功能及适用条件。]
+
+三、办理流程与业务政策
+[按业务场景填写受理条件、所需资料、办理步骤、时限、费用和例外情况。]
+
+四、客服权限与人工转接
+[哪些事项可直接答复？哪些需要核实或转人工？哪些结果禁止承诺？]
+
+五、信息不足时的处理
+[哪些情况需要追问？应确认哪些必要信息？无法核实时如何答复？]
+"""
+st.download_button("下载企业知识库模板",knowledge_template.encode("utf-8-sig"),"企业知识库模板.txt",mime="text/plain")
+with st.expander("企业知识库填写说明"):
+    st.markdown("""所有题目共用一份知识库。请填写可核实的业务事实，写清金额、时限、适用条件和例外，移除个人信息与密钥。
+
+**示例**　订单付款后 48 小时内发货，预售商品以商品页标注日期为准。客服不能承诺具体送达日期。
+
+将文件保存为 UTF-8 编码的 TXT 或 MD，最多 30,000 字。""")
+kb=st.file_uploader("上传企业知识库（必填，TXT / MD）",type=["txt","md"],key="knowledge")
+knowledge=None
+if kb is not None:
+    try:
+        knowledge=kb.getvalue().decode("utf-8-sig").strip()
+        if not knowledge or len(knowledge)>30000:
+            raise ValueError()
+    except (UnicodeError,ValueError):
+        knowledge=None
+        st.error("知识库须为非空 UTF-8 文本，最多 30,000 字。")
+
+st.subheader("03　黄金评测集")
+st.download_button("下载黄金评测集模板",template("xlsx"),"黄金评测集模板.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+with st.expander("黄金评测集填写说明"):
+    st.markdown("""在首张工作表中替换示例行，填写 **30 道不重复的题目**。每行一题，保留原表头，移除公式和个人信息。
+
+- **用户问题**与**参考答案**必填。答案应与企业知识库一致。
+- **场景**选填，留空默认为企业自定义。可选场景见模板的第二张工作表。
+- **必要关键词**选填，仅填写必须原样出现的内容，多个用 `|` 分隔。允许同义表达时请留空。
+
+**示例**　用户问题为“付款后多久发货？”，参考答案为“通常付款后 48 小时内发货，预售商品以商品页标注日期为准。”
+
+支持 XLSX、CSV 和 JSONL，文件最大 5 MB。""")
+upload=st.file_uploader("上传黄金评测集（必填，XLSX / CSV / JSONL）",type=["xlsx","csv","jsonl"],key="golden")
+if upload is None:
     st.stop()
 content=upload.getvalue()
 try:
     rows=parse_upload(upload.name,content)
+    if len(rows)!=30:
+        raise ValueError(f"黄金评测集需填写 30 道题，当前为 {len(rows)} 道。")
 except ValueError as exc:
     st.error(str(exc))
     st.stop()
 except Exception:
     st.error("文件无法读取，请用模板重新保存。")
+    st.stop()
+if knowledge is None:
     st.stop()
 
 table=pd.DataFrame(rows)
@@ -265,7 +305,7 @@ except ValueError as exc:
 tests=[i.model_dump(mode="json") for i in selected]
 faith=sum(bool(i.context) for i in selected)
 confirmed=st.checkbox("我已审核参考答案、知识库及客观匹配规则")
-st.subheader("03　客服偏好与候选模型")
+st.subheader("04　客服偏好与候选模型")
 prefs=st.text_area("文本客服偏好",DEFAULT,max_chars=400).strip() or DEFAULT
 st.caption("偏好规则需明确适用条件及通过标准；以下为本地候选规则，可编辑后确认。")
 from llmdrift.uploads import preference_candidates
