@@ -20,7 +20,7 @@ def comparison(board,records,items):
     st.caption("先按题计算各能力的规则通过率，再对适用题等权平均。下方为原始引擎评分。")
 
 
-def select(board,records,items,rid):
+def select(board,records,items,rid,provisional=False):
     st.subheader("能力权重")
     axes=report_axes(records)
     weights={axis:col.slider(axis,0,100,100//len(axes),key=rid+axis) for col,axis in zip(st.columns(len(axes)),axes)}
@@ -52,7 +52,7 @@ def select(board,records,items,rid):
     table.index=table.index.map(model_name)
     top=table.index[table["排名"].eq(1).fillna(False)]
     if len(top):
-        st.success("推荐模型 · "+"、".join(top))
+        st.success(("探索性排序 · " if provisional else "推荐模型 · ")+"、".join(top))
     else:
         st.info("无合格模型")
     st.caption("综合得分按适用能力的权重之和归一化。成本与延迟独立筛选，调权不会调用模型。")

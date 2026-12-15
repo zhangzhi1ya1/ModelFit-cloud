@@ -152,7 +152,9 @@ cards=[
     ("最高综合质量",f"{board.quality.max():.3f}" if board.quality.notna().any() else "暂无","所选模型中的最高综合质量分。"+notes["quality"])
 ]
 st.html('<div class="mf-summary">'+"".join("<article>"+info(label,note)+"<strong>"+value+"</strong></article>" for label,value,note in cards)+"</div>")
-tabs=st.tabs(["模型对比","场景适应性","评测详情与问题分析","商业选型","实验配置"])
+if "snapshot" in draft:
+    st.info("正式选型前请完成匿名偏好评价与裁判验证；原始评分仅为实验基线。")
+tabs=st.tabs(["模型对比","场景适应性","评测详情与问题分析","商业选型","实验配置","人工评价与裁判校准"])
 with tabs[0]:
     if "snapshot" in draft:
         from ability_report import comparison
@@ -354,12 +356,30 @@ with tabs[2]:
             k:" | ".join(str(r.name)+" "+str(r.reason or "") for r in g.itertuples()) for k,g in reasons.groupby("result_id")}
         export["reasons"]=export.result_id.map(evidence)
         st.download_button("下载筛选结果",export.to_json(orient="records",lines=True,force_ascii=False),"cases.jsonl")
+aligned={}
+with tabs[5]:
+    if "snapshot" in draft and run.status=="completed":
+        from alignment_panel import panel
+        aligned=panel(source,rid,data,items,draft)
+    else:
+        st.info("仅支持已完成的企业评测。")
 with tabs[3]:
     if run.status!="completed":
         st.info("评测未完成，暂不推荐。")
     elif "snapshot" in draft:
         from ability_report import select
-        select(board,pref,items,rid)
+        import copy
+        records=copy.deepcopy(pref)
+        needed={(r['model'],r['prompt_id']) for r in records}
+        if not needed or not needed.issubset(aligned):
+            st.warning("偏好判定尚未覆盖全部回答，暂不提供正式选型。请在人工评价与裁判校准中完成标注或验证后评分。")
+        else:
+            for r in records:
+                for v in r['details']:
+                    if v['axis']=='偏好符合度':
+                        v['passed']=aligned[(r['model'],r['prompt_id'])]
+            st.warning("偏好已对齐；其他语义维度仍是未经独立校准的基线，以下仅供探索，不构成正式推荐。")
+            select(board,records,items,rid,provisional=True)
     elif not archive and scheme!=SCORING_SCHEME and sum(source_group(p)==CUSTOM for p in items)<=len(items)/2:
         st.info("历史实验的企业题未占多数，仅供查看。")
     else:
