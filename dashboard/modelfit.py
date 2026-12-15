@@ -1,5 +1,6 @@
 import runpy
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -9,6 +10,16 @@ entry = Path(__file__).resolve()
 data = entry.parents[1] / "data"
 sample = data / "public_sample.db"
 with FileLock(str(sample) + ".lock"):
+    # Cloud can rerun the entry script while the previous dataset classes and
+    # importers remain in memory. Refresh them together only on a v1 upgrade.
+    service = sys.modules.get("llmdrift.text_service")
+    uploads = sys.modules.get("llmdrift.uploads")
+    if (service is not None and not hasattr(service, "ENTERPRISE_SCHEME")) or (
+        uploads is not None and not hasattr(uploads, "preference_candidates")
+    ):
+        for name in tuple(sys.modules):
+            if name == "llmdrift" or name.startswith("llmdrift.") or name == "selection":
+                sys.modules.pop(name, None)
     if not sample.exists():
         staging = sample.with_suffix(".tmp")
         staging.unlink(missing_ok=True)
