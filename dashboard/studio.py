@@ -11,7 +11,7 @@ from access_key import key_ready, current_key
 from llmdrift.config import load_models
 from llmdrift.cost_estimate import estimate_cost
 from llmdrift.enterprise import (AXES, TYPES, METHODS, GEN, JUDGE, ROOT, VERSION, LIMIT,
-    budget, check, classify, digest, dump, generate, knowledge, price, recommend, slots, unique, validate)
+    budget, check, classify, digest, dump, generate, knowledge, price, recommend, slots, unique, validate, passages, norm)
 from llmdrift.merchant import fetch_page, save_draft
 from llmdrift.uploads import SCENES
 from presentation import model_name
@@ -188,12 +188,38 @@ def configure(docs,prefs):
     cache=state.get("analysis",{})
     st.subheader("04　场景与题型配额")
     if cache.get("id")!=kid:
+        cache=dict(id=kid,tags=[],issues={})
+    tags=cache["tags"]
+    if not tags:
         if paid("提取二级标签",price(GEN,budget(kb)+600,3500),kid):
             with st.spinner("正在读取完整知识库"):
-                state["analysis"]=dict(id=kid,tags=classify(kb,api_key=current_key()))
+                issues={}
+                found=classify(kb,api_key=current_key(),issues=issues)
+                state["analysis"]=dict(id=kid,tags=found,issues=issues,attempted=True)
             st.rerun()
+    if cache.get("issues"):
+        st.warning("已跳过未通过校验的标签："+"、".join(f"{k} {v} 条" for k,v in cache["issues"].items())+"。")
+    if not tags and cache.get("attempted"):
+        st.info("本次没有可用标签。可直接选择知识库原文手动添加，无需重新调用模型。")
+    with st.expander("手动补充标签（不调用模型）",expanded=not tags and bool(cache.get("attempted"))):
+        lines=passages(kb)
+        with st.form("manual-tag-"+kid,clear_on_submit=True):
+            scene=st.selectbox("一级场景",SCENES)
+            label=st.text_input("二级标签",max_chars=80).strip()
+            quotes=st.multiselect("选择对应的知识库原文",list(dict.fromkeys(lines)))
+            if st.form_submit_button("添加标签"):
+                if not norm(label) or not quotes:
+                    st.error("请填写标签并选择至少一段原文。")
+                else:
+                    entry=next((t for t in tags if t["scene"]==scene and norm(t["tag"])==norm(label)),None)
+                    if entry is None:
+                        tags.append(dict(scene=scene,tag=label,quotes=quotes))
+                    else:
+                        entry["quotes"]=list(dict.fromkeys(entry["quotes"]+quotes))
+                    state["analysis"]=cache
+                    st.rerun()
+    if not tags:
         return None
-    tags=cache["tags"]
     st.caption("频次为标签对应的去重原文片段数，用于推荐题数，不代表真实咨询量。")
     st.dataframe([{"一级场景":t["scene"],"二级标签":t["tag"],"频次":len(t["quotes"]),"原文":"；".join(t["quotes"])} for t in tags],hide_index=True)
     a,b=st.columns(2)

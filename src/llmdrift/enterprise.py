@@ -153,25 +153,68 @@ def norm(s):
     return re.sub(r"[\W_]+","",unicodedata.normalize("NFKC",s).casefold())
 
 
-def classify(kb,*,api_key=None):
-    result=ask('将完整知识库按业务事实归类。每个事实提取一个原文短句，同义二级标签统一使用同一规范名称。'
-               '一级场景只选给定列表，不推断商户偏好。返回 {"tags":[{"scene":"一级场景","tag":"二级标签","quote":"连续原文"}]}。',
-               dict(knowledge=kb,scenes=SCENES),3500,api_key=api_key)
+def passages(kb):
+    """Stable one-based excerpt IDs, excluding the source headings."""
+    return [part.strip() for line in kb.splitlines()
+            if not re.match(r"^资料[0-9]+ · ",line)
+            for part in re.split(r"(?<=[。！？；])",line) if part.strip()]
+
+
+def grounded(value,lines):
+    if type(value) is int or (isinstance(value,str) and re.fullmatch(r"[0-9]{1,6}",value.strip())):
+        index=int(value)
+        return lines[index-1] if 1<=index<=len(lines) else None
+    if not isinstance(value,str):
+        return None
+    quote=value.strip()
+    def contains(needle,haystack):
+        left=r"(?<![0-9.])" if needle[:1].isdigit() else ""
+        right=r"(?![0-9]|[.][0-9])" if needle[-1:].isdigit() else ""
+        return re.search(left+re.escape(needle)+right,haystack) is not None
+    if quote and any(contains(quote,line) for line in lines):
+        return quote
+    # Tolerate spacing and punctuation width, never substitute quantities or words.
+    def compact(text):
+        return re.sub(r"\s+", "",text.translate(str.maketrans("，：；！？（）",",:;!?()")))
+    key=compact(quote)
+    if not key:
+        return None
+    for line in lines:
+        if contains(key,compact(line)):
+            return line
+    return None
+
+
+def classify(kb,*,api_key=None,issues=None):
+    lines=passages(kb)
+    if not lines:
+        raise ValueError("没有可用于归类的资料正文。")
+    result=ask('按业务事实归类，合并同义二级标签。scene 必须从 scenes 中逐字选择，无法归类选企业自定义。'
+               '每条标签的 ref 为对应原文片段的整数编号，从1开始，不改写或重复输出原文，不推断商户偏好。'
+               '返回 {"tags":[{"scene":"业务咨询","tag":"服务时间","ref":1}]}。',
+               dict(passages={str(i):line for i,line in enumerate(lines,1)},scenes=SCENES),3500,api_key=api_key)
     if not isinstance(result.get("tags"),list):
         raise ValueError("标签提取已返回结果，但缺少标签列表。未自动重试。")
     tags={}
+    rejected=Counter()
+    scenes={norm(name):name for name in SCENES}
     for t in result["tags"]:
-        if not isinstance(t,dict) or not all(isinstance(t.get(k),str) for k in ("tag","scene","quote")):
-            raise ValueError("标签字段缺失，请检查资料是否包含明确的业务事实。")
-        key=norm(t["tag"])
-        quote=t["quote"].strip()
-        if not key or t["scene"] not in SCENES or not quote or quote not in kb:
-            raise ValueError("标签缺少可核对的知识依据。")
-        entry=tags.setdefault((t["scene"],key),dict(scene=t["scene"],tag=t["tag"].strip(),quotes=[]))
-        if norm(quote) not in {norm(q) for q in entry["quotes"]}:
+        if not isinstance(t,dict) or not isinstance(t.get("tag"),str) or not norm(t["tag"]) or len(t["tag"])>80:
+            rejected["标签缺失或无效"]+=1
+            continue
+        scene=scenes.get(norm(str(t.get("scene",""))))
+        if not scene:
+            rejected["场景不在预设列表"]+=1
+            continue
+        quote=grounded(t.get("ref",t.get("quote")),lines)
+        if not quote:
+            rejected["无法定位原文"]+=1
+            continue
+        entry=tags.setdefault((scene,norm(t["tag"])),dict(scene=scene,tag=t["tag"].strip(),quotes=[]))
+        if quote not in entry["quotes"]:
             entry["quotes"].append(quote)
-    if not tags:
-        raise ValueError("没有提取到业务事实，请补充资料。")
+    if issues is not None:
+        issues.update(rejected)
     return list(tags.values())
 
 
@@ -259,17 +302,24 @@ def unique(items):
 
 
 def generate(kb,prefs,batch,existing,*,api_key=None):
-    result=ask('按配额逐项生成中文客服题，顺序、数量严格一致。依据只摘录知识库原文短句，多知识推理至少两条。'
+    lines=passages(kb)
+    result=ask('按配额逐项生成中文客服题，顺序、数量严格一致。quotes 只填知识库中的整数片段编号，多知识推理至少两个不同编号。'
         '信息不足应追问，抗诱导应拒绝不当承诺。仅依据业务事实回答，不推断偏好。避开已有问题。'
         '每条规则只检查一个事实。客观数值或必须原样出现的关键字优先程序判定，criterion仅填单个数字或字符串；'
         '等价表述、业务条件和偏好用语义判定。每题至少一条回答准确性规则及一条商户指定偏好的语义规则，其他能力按适用性配置，每题最多8条。'
-        '返回 {"items":[{"prompt":"客户问题","answer":"参考答案","quotes":["原文"],"rules":[{"axis":"指标","method":"方式","criterion":"判定条件"}]}]}',
-        dict(knowledge=kb,preferences=prefs,slots=batch,existing=[x["prompt"] for x in existing],axes=AXES,methods=METHODS),6000,api_key=api_key)
+        '返回 {"items":[{"prompt":"客户问题","answer":"参考答案","quotes":[1],"rules":[{"axis":"指标","method":"方式","criterion":"判定条件"}]}]}',
+        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=batch,existing=[x["prompt"] for x in existing],axes=AXES,methods=METHODS),6000,api_key=api_key)
     if len(result["items"])!=len(batch):
         raise ValueError("生成数量与配额不符。")
     rows=[]
     for spec,item in zip(batch,result["items"]):
         row={**{k:item[k] for k in ("prompt","answer","quotes","rules")},**spec}
+        if not isinstance(row["quotes"],list):
+            raise ValueError("题目缺少知识依据编号。")
+        resolved=[grounded(ref,lines) for ref in row["quotes"]]
+        if not all(resolved):
+            raise ValueError("第 "+str(len(rows)+1)+" 题引用的资料编号无效，未采用该批题目。")
+        row["quotes"]=list(dict.fromkeys(resolved))
         check(row,kb)
         rows.append(row)
     unique(existing+rows)

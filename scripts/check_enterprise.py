@@ -47,6 +47,17 @@ def run():
     docs=[dict(source="测试",text="实付满99元包邮。限大陆。")]
     kb=e.knowledge(docs)
     tags=[dict(scene="物流配送",tag="运费",quotes=["实付满99元包邮"])]
+    issues={}
+    extracted=[dict(scene="物流配送",tag="运费",ref=1),dict(scene="物流配送",tag=" 运费 ",ref=1),
+               dict(scene="不存在",tag="无效",ref=1),dict(scene="物流配送",tag="运费",ref=99),
+               dict(scene="物流配送",tag="错误",quote="实付满199元包邮"),{}]
+    with patch.object(e,"ask",return_value={"tags":extracted}):
+        found=e.classify(kb,issues=issues)
+        assert found==[dict(scene="物流配送",tag="运费",quotes=["实付满99元包邮。"])]
+        assert sum(issues.values())==4
+    assert e.grounded("实付满 99 元包邮",e.passages(kb))=="实付满99元包邮。"
+    assert not e.grounded(0,e.passages(kb))
+    assert not e.grounded("99元包邮",["实付满199元包邮"])
     spec=e.slots(e.recommend(tags,1),{"事实问答":1},tags)
     q=dict(**spec[0],prompt="包邮条件有哪些？",answer="大陆实付满99元包邮。",quotes=["实付满99元包邮"],
            rules=[dict(axis=e.AXES[0],method="数值",criterion="99"),dict(axis=e.AXES[-1],method="语义",criterion="简洁")])
