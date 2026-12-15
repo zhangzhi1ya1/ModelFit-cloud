@@ -131,6 +131,13 @@ if route=="execute":
         st.table(pd.DataFrame([{"指标":k,"权重":v} for k,v in d.get("weights",{}).items()]))
         st.dataframe([{"题源":"企业题" if t["id"].startswith("custom-") else "行业题","问题":text_zh(t["prompt"]),"参考答案":text_zh(t["reference_answer"])} for t in d["tests"]],hide_index=True)
         st.download_button("下载计划",(folder/"draft.json").read_bytes(),"评测计划.json",key=folder.name)
+    if not running and d.get("snapshot",{}).get("body",{}).get("release_mode")=="automatic":
+        st.info("这份计划尚未逐题人工确认，可直接复用原题。")
+        if st.button("进入人工审核"):
+            import secrets
+            st.session_state.update(restored=d["snapshot"],restore_code=secrets.token_hex(16))
+            go("new")
+        st.stop()
     if d.get("scoring_scheme") not in (ENTERPRISE_SCHEME,VERSION):
         st.warning("该计划使用旧版评分方式，请在新建评测中重新保存。")
         st.stop()

@@ -341,7 +341,7 @@ def evidence_issue(q,kb):
     if q["kind"]=="多知识推理":
         options=set(evidence_options(kb))
         if not all(s in options for s in quotes) or len(set(map(evidence_key,quotes)))<2:
-            return "多知识推理须引用至少两段不同的知识库原文，将按原配额补题。"
+            return "多知识推理须引用至少两段不同的知识库原文，请重新生成本题或删除。"
     return ""
 
 
@@ -423,7 +423,9 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
             continue
         name=norm(item["prompt"])
         rules=item.get("rules")
-        if not name or name in seen or not isinstance(rules,list) or not rules or not all(isinstance(r,dict) for r in rules):
+        if manual and rules is None:
+            item["rules"]=rules=[]
+        if not name or name in seen or not isinstance(rules,list) or (not manual and not rules) or not all(isinstance(r,dict) for r in rules):
             continue
         row={**{k:item[k] for k in ("prompt","answer","rules")},**spec}
         refs=item.get("quotes",[])
@@ -431,6 +433,10 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
             refs=[refs]
         resolved=[grounded(ref,lines) for ref in refs]
         row["quotes"]=list(dict.fromkeys(text for text in resolved if text))
+        if manual:
+            accepted[slot]=review_row(row)
+            seen.add(name)
+            continue
         issue=evidence_issue(row,kb)
         if issue or not all(resolved):
             row["audit"]=dict(status="manual",ok=None,reason=issue or "有引用编号无效，请核对保留的原文依据。")
@@ -453,16 +459,9 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
     rows=[accepted[k] for k in sorted(accepted,key=int)]
     unique(existing+rows)
     ready=[r for r in rows if "audit" not in r]
-    if manual:
-        manual_review(ready)
-    elif ready:
+    if not manual and ready:
         audit_candidates(kb,ready,existing,api_key=api_key)
     return rows
-
-
-def manual_review(rows):
-    for row in rows:
-        row["audit"]=dict(status="manual",ok=None,reason="")
 
 
 def audit_candidates(kb,rows,existing,*,api_key=None):
@@ -490,24 +489,24 @@ def audit_candidates(kb,rows,existing,*,api_key=None):
 PREFERENCE_RULE={"axis":"偏好符合度","method":"语义","criterion":"回答符合本次客服偏好中适用于本题的全部要求。"}
 
 
-def eligible_rows(pool):
-    """Validate original references without inventing evidence or human approval."""
-    kb=knowledge(pool["sources"])
-    accepted=[]
-    for q in pool["items"]:
-        rules=[r for r in q["rules"] if r.get("axis")!="偏好符合度"]
-        if not rules or q.get("audit",{}).get("ok") is False:
-            continue
-        row={k:q[k] for k in ("prompt","answer","scene","tag","kind","quotes")}
-        row.update(rules=rules+[PREFERENCE_RULE.copy()],audit={"status":"automatic"})
-        try:
-            check(row,kb)
-            unique(accepted+[row])
-        except (ValueError,KeyError,TypeError):
-            continue
-        if all(any(t in d["text"] for d in pool["sources"]) for t in row["quotes"]):
-            accepted.append(row)
-    return accepted
+def review_row(q):
+    """Keep the generated business rules and bind preferences to the saved instructions."""
+    row={k:q[k] for k in ("prompt","answer","scene","tag","kind","quotes")}
+    rules=[r for r in q["rules"] if r.get("axis")!="偏好符合度"]
+    return dict(row,rules=rules+[PREFERENCE_RULE.copy()],approved=False,audit={"status":"manual"})
+
+
+def check_review_format(q,kb):
+    check(q,kb,validate_rules=False)
+    if not 2<=len(q["rules"])<=12 or q["rules"][-1]!=PREFERENCE_RULE:
+        raise ValueError("请保留 1 至 11 条业务规则。")
+    for rule in q["rules"][:-1]:
+        value=rule.get("criterion")
+        if (rule.get("axis") not in AXES[:-1] or rule.get("method") not in METHODS
+                or not isinstance(value,str) or not 1<=len(value.strip())<=300):
+            raise ValueError("请补齐业务规则的指标、方式和条件。")
+        if rule["method"] in ("数值","正则"):
+            match(rule,"")  # Only verify that the scorer can parse the expression.
 
 
 def validate(snapshot):
@@ -525,20 +524,21 @@ def validate(snapshot):
     requested=Counter(tuple(s[k] for k in keys) for s in body["slots"])
     actual=Counter(tuple(q[k] for k in keys) for q in body["items"])
     automatic=body.get("release_mode")=="automatic"
-    if actual-requested or (automatic and requested!=actual):
+    if automatic:
+        raise ValueError("请先逐题人工确认后发布黄金评测集。")
+    if actual-requested:
         raise ValueError("题目与原始场景或题型配额不一致。")
     tests=[]
     for i,q in enumerate(body["items"],1):
-        check(q,kb)
+        if body.get("release_mode")=="manual":
+            check_review_format(q,kb)
+        else:
+            check(q,kb)
         if any(not any(quote in d["text"] for d in body["sources"]) for quote in q["quotes"]):
             raise ValueError("依据须来自资料正文，请勿引用文件名或来源标题。")
         if q.get("audit",{}).get("status")=="pending":
             raise ValueError("有题目尚未核验，请先重试核验或转为人工审核。")
-        if automatic:
-            if (q.get("audit",{}).get("status")!="automatic" or
-                    [r for r in q["rules"] if r["axis"]=="偏好符合度"]!=[PREFERENCE_RULE] or len(q["rules"])<2):
-                raise ValueError("自动校验记录或偏好规则不完整。")
-        elif q.get("approved") is not True:
+        if q.get("approved") is not True:
             raise ValueError("存在尚未确认的题目。")
         budget(kb+dump(q)+body["preferences"],5200)
         tests.append(GoldenItem(id=f"custom-{i:03}",category=q["scene"],prompt=q["prompt"],

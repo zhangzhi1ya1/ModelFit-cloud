@@ -12,7 +12,7 @@ from access_key import key_ready, current_key
 
 from llmdrift.config import load_models
 from llmdrift.cost_estimate import estimate_cost
-from llmdrift.enterprise import (eligible_rows,evidence_options,missing_slots, AXES, TYPES, GEN, JUDGE, ROOT, VERSION, LIMIT,
+from llmdrift.enterprise import (review_row,check_review_format,METHODS,evidence_options,missing_slots, AXES, TYPES, GEN, JUDGE, ROOT, VERSION, LIMIT,
     budget, classify, digest, dump, generate, knowledge, price, recommend, slots, validate, passages, norm)
 from llmdrift.merchant import fetch_page, save_draft
 from llmdrift.uploads import SCENES
@@ -158,13 +158,12 @@ def recover():
             body=snap["body"]
             if snap["version"]!=digest(body) or body["prompt_version"]!=VERSION:
                 raise ValueError("备份版本或内容校验失败。")
-            if "retained_types" in body:
+            if "retained_types" in body and body.get("release_mode")!="automatic":
                 validate(snap)
             else:
                 if not 1<=len(body["slots"])<=60 or len(body["items"])>len(body["slots"]):
                     raise ValueError("备份题量无效。")
                 budget(knowledge(body["sources"]),12000)
-                body["items"]=eligible_rows(body)
                 if len(body["items"])+len(missing_slots(body["slots"],body["items"]))!=len(body["slots"]):
                     raise ValueError("备份与题目配额不匹配。")
             state.update(restored=snap,restore_code=code)
@@ -174,55 +173,131 @@ def recover():
             del state["restored"]
             st.rerun()
         snap=state["restored"]
-        if "retained_types" in snap["body"]:
+        if "retained_types" in snap["body"] and snap["body"].get("release_mode")!="automatic":
             st.caption("恢复码（仅供本人使用）")
             st.code(state["restore_code"],language=None)
             return store_version(state["restore_code"],"golden",snap["body"])
         return finish(snap["body"],state["restore_code"])
 
 
+def review(pool,code,kb):
+    items=pool["items"]
+    key=digest(code)
+    if pool.get("release_mode")=="manual" and "retained_types" in pool:
+        return store_version(code,"golden",pool)
+    store_version(code,"progress",pool)
+    st.subheader("05　逐题人工审核")
+    st.download_button("下载审核进度",dump(dict(body=pool,version=digest(pool))).encode(),"审核进度.json")
+    if not items:
+        st.info("已删除全部题目。可恢复初始评测集。")
+        return
+    count=sum(bool(q.get("approved")) for q in items)
+    st.progress(count/len(items),text=f"已确认 {count} / {len(items)}")
+    pick="pick"+key
+    if "next"+key in state:
+        state[pick]=min(state.pop("next"+key),len(items)-1)
+    index=st.selectbox("审核题目",range(len(items)),format_func=lambda i:
+        f"{i+1} · {'已确认' if items[i].get('approved') else '待审核'} · {items[i]['prompt'][:50]}",key=pick)
+    q=items[index]
+    token=key+str(index)+digest(q)
+    def persist(target):
+        store_version(code,"progress",pool)
+        state["next"+key]=target
+        st.rerun()
+    with st.container(border=True):
+        st.write(" · ".join(q[k] for k in ("scene","tag","kind")))
+        edited=q.copy()
+        edited["prompt"]=st.text_area("用户问题",q["prompt"],key="p"+token)
+        edited["answer"]=st.text_area("参考答案",q["answer"],key="a"+token)
+        st.markdown("**知识依据**")
+        for quote in q["quotes"]:
+            st.text(quote)
+        if not q["quotes"]:
+            st.caption("缺少原文依据")
+        st.markdown("**偏好符合度**")
+        st.text(pool["preferences"])
+        st.markdown("**业务评分规则**")
+        df=st.data_editor(pd.DataFrame(q["rules"][:-1],columns=["axis","method","criterion"]),
+            hide_index=True,num_rows="dynamic",column_config={
+            "axis":st.column_config.SelectboxColumn("能力指标",options=AXES[:-1],required=True),
+            "method":st.column_config.SelectboxColumn("方式",options=METHODS,required=True),
+            "criterion":st.column_config.TextColumn("通过条件或匹配值",required=True,width="large")},key="r"+token)
+        edited["rules"]=df.fillna("").to_dict("records")+[q["rules"][-1]]
+        changed=edited!=q
+        a,b,c=st.columns(3)
+        if a.button("确认本题",key="accept"+token,type="primary"):
+            try:
+                check_review_format(edited,kb)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                items[index]=dict(edited,approved=True)
+                target=next((j%len(items) for j in range(index+1,index+len(items)) if not items[j%len(items)].get("approved")),index)
+                persist(target)
+        if b.button("保存为待审核",key="save"+token):
+            items[index]=dict(edited,approved=False)
+            persist(index)
+        if c.button("删除本题",key="del"+token):
+            items.pop(index)
+            persist(index)
+        with st.expander("重新生成本题"):
+            if paid("按原场景与类型重新生成",price(GEN,budget(kb)+3500,6000),token):
+                spec={k:q[k] for k in ("scene","tag","kind")}
+                rows=generate(kb,pool["preferences"],[spec],items,api_key=current_key())
+                if not rows:
+                    raise ValueError("未生成新题，原题已保留。")
+                items[index]=review_row(rows[0])
+                persist(index)
+    if st.button("发布黄金评测集",disabled=changed or count!=len(items),type="primary"):
+        body=dict(pool,release_mode="manual",
+                  retained_scenes=dict(Counter(x["scene"] for x in items)),
+                  retained_types=dict(Counter(x["kind"] for x in items)))
+        validate(dict(body=body,version=digest(body)))
+        store_version(code,"golden",body)
+        pool.update(body)
+        st.rerun()
+
+
 def finish(pool,code):
     plan=pool["slots"]
-    prefs=pool["preferences"]
     kb=knowledge(pool["sources"])
     key=digest(code)
-    pool["items"]=eligible_rows(pool)
-    pool["generated"]=len(pool["items"])
-    if pool["items"]:
-        store_version(code,"progress",pool)
+    if pool.get("release_mode")=="automatic" or not pool.get("review_started"):
+        for field in ("release_mode","retained_scenes","retained_types"):
+            pool.pop(field,None)
+        pool["items"]=[review_row(q) for q in pool["items"]]
+        pool["generated"]=len(pool["items"])
     st.caption("恢复码仅供本人使用，请妥善保存。云端重建后请使用下载的备份恢复。")
     st.code(code,language=None)
-    if pool["generated"]<len(plan):
-        if state.get("remaining_notice")==code:
-            st.warning(f"还有 {len(plan)-pool['generated']} 题未通过数量、原文或规则校验，继续时只补缺题。")
+    if not pool.get("review_started") and pool["generated"]<len(plan):
         fee=price(GEN,budget(kb)+3500,6000)
         batches=math.ceil((len(plan)-pool["generated"])/5)
-        limit=batches+2
-        st.caption(f"已保存 {pool['generated']} / {len(plan)} 题 · 缺题时最多额外调用 2 次。含补题预估约 {fee*limit:.3f} 元。")
+        st.caption(f"已保存 {pool['generated']} / {len(plan)} 题")
         if pool["items"]:
             st.download_button("下载当前进度",dump(dict(body=pool,version=digest(pool))).encode(),"进度.json")
-        if paid("继续补齐候选题" if pool["generated"] else "生成候选题",fee*batches,"gen"+key+str(pool["generated"])):
+            if st.button("审核已有题目"):
+                pool["review_started"]=True
+                st.rerun()
+        if paid("继续生成剩余题目" if pool["generated"] else "生成候选题",fee*batches,"gen"+key+str(pool["generated"])):
             bar=st.progress(pool["generated"]/len(plan))
-            for _ in range(limit):
+            for _ in range(batches):
                 remaining=missing_slots(plan,pool["items"])
-                if not remaining:
-                    break
-                rows=generate(kb,prefs,remaining[:5],pool["items"],api_key=current_key())
-                pool["items"].extend(eligible_rows(dict(pool,items=rows)))
+                rows=generate(kb,pool["preferences"],remaining[:5],pool["items"],api_key=current_key())
+                pool["items"].extend(review_row(q) for q in rows)
                 pool["generated"]=len(pool["items"])
                 store_version(code,"progress",pool)
                 bar.progress(pool["generated"]/len(plan))
-            if pool["generated"]<len(plan):
-                state["remaining_notice"]=code
             st.rerun()
         return None
-    initial=store_version(code,"initial",pool)
-    st.download_button("下载初始评测集",dump(initial).encode(),"初始评测集.json")
-    body=dict(pool,release_mode="automatic",
-              retained_scenes=dict(Counter(x["scene"] for x in pool["items"])),
-              retained_types=dict(Counter(x["kind"] for x in pool["items"])))
-    validate(dict(body=body,version=digest(body)))
-    return store_version(code,"golden",body)
+    pool["review_started"]=True
+    if not pool.get("initial_version"):
+        pool["initial_version"]=store_version(code,"initial",pool)["version"]
+    version=pool["initial_version"]
+    if isinstance(version,str) and re.fullmatch("[a-f0-9]{64}",version):
+        initial=ARCHIVE/key/("initial-"+version+".json")
+        if initial.exists():
+            st.download_button("下载初始评测集",initial.read_bytes(),"初始评测集.json")
+    return review(pool,code,kb)
 
 
 def configure(docs,prefs):

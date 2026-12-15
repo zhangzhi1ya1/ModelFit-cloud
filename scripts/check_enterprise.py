@@ -148,28 +148,39 @@ def run():
         assert not app.exception and len(app.tabs)==5
         import studio
         import tempfile
-        with tempfile.TemporaryDirectory() as folder,patch.object(studio,"ARCHIVE",Path(folder)),patch.object(studio,"paid",side_effect=lambda label,*args: "重新" not in label),patch.object(studio,"classify",return_value=tags),patch.object(studio,"generate",side_effect=[[pair[0]],[pair[1]]]) as gen_ui:
+        with tempfile.TemporaryDirectory() as folder,patch.object(studio,"ARCHIVE",Path(folder)),patch.object(studio,"paid",side_effect=lambda label,*args: "重新" not in label),patch.object(studio,"classify",return_value=tags),patch.object(studio,"generate",side_effect=[[pair[0],pair[1],dict(pair[1],prompt="北京能满99元包邮吗？")]]) as gen_ui:
             app=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
             app.text_area[1].set_value(docs[0]["text"]).run()
             for widget in app.selectbox:
                 widget.select(widget.options[0])
-            with patch.object(studio,"slots",return_value=[multi]):
+            with patch.object(studio,"slots",return_value=[multi]*3):
                 app.run()
 
-                assert gen_ui.call_count==2 and not app.toggle
-                assert not app.exception and not app.error and app.multiselect
-                assert not any(b.label=="确认本题" for b in app.button)
-                assert any(b.label=="前往执行评测" for b in app.button)
+                assert gen_ui.call_count==1 and not app.toggle
+                assert not app.exception and not app.error and not any(x.label=="候选模型" for x in app.multiselect),app.error
                 code=app.code[0].value
                 archive=Path(folder)/e.digest(code)
+                assert not list(archive.glob("golden-*.json"))
+                def click(label):
+                    next(b for b in app.button if b.label==label).click().run()
+                    assert not app.exception
+                click("确认本题")
+                assert app.error and "两段" in app.error[0].value
+                click("删除本题")
+                click("确认本题")
+                assert next(x for x in app.selectbox if x.label=="审核题目").value==1
+                assert next(b for b in app.button if b.label=="发布黄金评测集").disabled
+                click("确认本题")
+                click("发布黄金评测集")
+                assert any(b.label=="前往执行评测" for b in app.button)
                 assert list(archive.glob("initial-*.json")) and list(archive.glob("golden-*.json"))
                 saved=e.json.loads(next(archive.glob("golden-*.json")).read_text("utf8"))
-                assert len(e.validate(saved))==1
+                assert len(e.validate(saved))==2
                 row=saved["body"]["items"][0]
                 assert row["quotes"]==pair[1]["quotes"] and row["rules"][-1]==e.PREFERENCE_RULE
-                assert not row.get("approved")
+                assert row["approved"] and saved["body"]["release_mode"]=="manual"
                 next(b for b in app.button if b.label=="继续上次生成的评测集").click().run()
-                assert app.multiselect and gen_ui.call_count==2
+                assert app.multiselect and gen_ui.call_count==1
                 with patch.object(studio,"save_draft",return_value=Path(folder)) as save:
                     next(b for b in app.button if b.label=="前往执行评测").click().run()
                     assert save.call_count==1 and save.call_args.args[0]["snapshot"]==saved
@@ -177,7 +188,16 @@ def run():
                 fresh=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
                 next(x for x in fresh.text_input if x.label=="恢复码").set_value(code)
                 next(x for x in fresh.button if x.label=="恢复评测集").click().run()
-                assert not fresh.exception and fresh.multiselect and gen_ui.call_count==2
+                assert not fresh.exception and fresh.multiselect and gen_ui.call_count==1
+                old=dict(saved["body"],release_mode="automatic",items=[dict(row,approved=False,audit={"status":"automatic"})])
+                old.pop("review_started",None)
+                old.pop("initial_version",None)
+                old["slots"]=[multi]
+                studio.store_version("a"*32,"golden",old)
+                next(x for x in fresh.text_input if x.label=="恢复码").set_value("a"*32)
+                next(x for x in fresh.button if x.label=="恢复评测集").click().run()
+                assert not fresh.exception and gen_ui.call_count==1
+                assert next(b for b in fresh.button if b.label=="发布黄金评测集").disabled
     ui=AppTest.from_string("""
 from ability_report import comparison,select
 import pandas as pd
