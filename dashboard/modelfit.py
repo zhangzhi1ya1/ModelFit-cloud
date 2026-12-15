@@ -11,9 +11,10 @@ data = entry.parents[1] / "data"
 sample = data / "public_sample.db"
 with FileLock(str(sample) + ".lock"):
     enterprise = sys.modules.get("llmdrift.enterprise")
-    if enterprise and not hasattr(enterprise, "align_kind"):
+    if enterprise and not hasattr(enterprise, "TRUST_RULE"):
         sys.modules.pop("llmdrift.enterprise", None)
         sys.modules.pop("studio", None)
+        sys.modules.pop("ability_report", None)
     # Cloud may keep the imported form after a dashboard-only update.
     studio = sys.modules.get("studio")
     if studio and getattr(studio, "SOURCE_MTIME", None) != entry.with_name("studio.py").stat().st_mtime_ns:

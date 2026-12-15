@@ -151,7 +151,7 @@ def evaluate_merchant(path,weights):
     if draft.get('enterprise'):
         from llmdrift.text_service import source_group, CUSTOM, compose, ENTERPRISE_SCHEME, validate_weights
         if "snapshot" in draft:
-            from llmdrift.enterprise import verify_plan,grade,abilities
+            from llmdrift.enterprise import verify_plan,grade,abilities,AXES,report_axes
             verify_plan(draft,items)
             questions=dict(zip((item.id for item in items),draft["snapshot"]["body"]["items"]))
         else:
@@ -185,10 +185,14 @@ def evaluate_merchant(path,weights):
     preference_cache=path/'preference.jsonl'
     pref=[json.loads(x) for x in preference_cache.read_text(encoding='utf-8').splitlines()] if preference_cache.exists() else []
     lookup={i.id:i for i in items}
+    if "snapshot" in draft:
+        legacy=bool(pref) and not any(v["axis"]=="业务可信度" for r in pref for v in r["details"])
+        if not legacy and set(weights)!=set(AXES):
+            weights=dict.fromkeys(AXES,25)
     for row in frame.itertuples():
         if row.error_type or any(p['model']==row.model_name and p['prompt_id']==row.prompt_id for p in pref):continue
         if "snapshot" in draft:
-            details=grade(draft["knowledge"],draft["preferences"],questions[row.prompt_id],row.response_text)
+            details=grade(draft["knowledge"],draft["preferences"],questions[row.prompt_id],row.response_text,legacy=legacy)
             values=[v["passed"] for v in details if v["axis"]=="偏好符合度"]
             record=dict(model=row.model_name,prompt_id=row.prompt_id,value=sum(values)/len(values),details=details)
         else:
@@ -209,7 +213,7 @@ def evaluate_merchant(path,weights):
         scores=abilities(pref)
         scores.to_csv(path/"question_scores.csv",encoding="utf-8-sig")
         scores.groupby(level="model").mean().to_csv(path/"abilities.csv",encoding="utf-8-sig")
-        metadata.update(golden_version=draft["snapshot"]["version"],prompt_version=draft["snapshot"]["body"]["prompt_version"])
+        metadata.update(ability_axes=report_axes(pref),golden_version=draft["snapshot"]["version"],prompt_version=draft["snapshot"]["body"]["prompt_version"])
     metadata.update(scoring_scheme=draft.get('scoring_scheme'),source_weights=draft.get('source_weights'),cost_estimate=draft.get('cost_estimate'))
     (path/'metadata.json').write_text(json.dumps(metadata,ensure_ascii=False,indent=2),encoding='utf-8')
     return result.run_id

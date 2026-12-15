@@ -12,7 +12,7 @@ from access_key import key_ready, current_key
 
 from llmdrift.config import load_models
 from llmdrift.cost_estimate import estimate_cost
-from llmdrift.enterprise import (align_kind,rule_suggestions,axis_coverage,review_row,check_review_format,METHODS,evidence_options,missing_slots, AXES, TYPES, GEN, JUDGE, ROOT, VERSION, LIMIT,
+from llmdrift.enterprise import (align_kind,question_rules,QUESTION_AXES,axis_coverage,review_row,check_review_format,METHODS,evidence_options,missing_slots, AXES, TYPES, GEN, JUDGE, ROOT, VERSION, LIMIT,
     budget, classify, digest, dump, generate, knowledge, price, recommend, slots, validate, passages, norm)
 from llmdrift.merchant import fetch_page, save_draft
 from llmdrift.uploads import SCENES
@@ -240,29 +240,23 @@ def review(pool,code,kb):
             st.text(quote)
         if not q["quotes"]:
             st.caption("缺少原文依据")
-        st.markdown("**偏好符合度**")
-        st.text(pool["preferences"])
         st.markdown("**业务评分规则**")
-        df=st.data_editor(pd.DataFrame(q["rules"][:-1],columns=["axis","method","criterion"]),
+        df=st.data_editor(pd.DataFrame(q["rules"],columns=["axis","method","criterion"]),
             hide_index=True,num_rows="dynamic",column_config={
-            "axis":st.column_config.SelectboxColumn("能力指标",options=AXES[:-1],required=True),
+            "axis":st.column_config.SelectboxColumn("能力指标",options=QUESTION_AXES,required=True),
             "method":st.column_config.SelectboxColumn("方式",options=METHODS,required=True),
             "criterion":st.column_config.TextColumn("通过条件或匹配值",required=True,width="large")},key="r"+token)
-        edited["rules"]=df.fillna("").to_dict("records")+[q["rules"][-1]]
-        business=edited["rules"][:-1]
+        edited["rules"]=df.fillna("").to_dict("records")
+        business=edited["rules"]
         if business:
             left,right=st.columns([4,1],vertical_alignment="bottom")
             selected=left.multiselect("选择要删除的规则",range(len(business)),
                 format_func=lambda i:f"{i+1} · {business[i]['axis']} · {str(business[i]['criterion'])[:45]}",
                 key="remove-rules"+token+digest(business))
             if right.button("删除选中行",disabled=not selected,key="drop"+token):
-                edited["rules"]=[r for i,r in enumerate(business) if i not in selected]+[q["rules"][-1]]
+                edited["rules"]=[r for i,r in enumerate(business) if i not in selected]
                 items[index]=dict(edited,approved=False)
                 persist(index)
-        extra=rule_suggestions(edited)
-        if extra and st.button("补充规则草稿 · "+"、".join(r["axis"] for r in extra),key="suggest"+token):
-            items[index]=dict(edited,rules=business+extra+[q["rules"][-1]],approved=False)
-            persist(index)
         changed=edited!=q
         a,b,c=st.columns(3)
         if a.button("确认本题",key="accept"+token,type="primary"):
@@ -299,19 +293,12 @@ def review(pool,code,kb):
                             replacement["requested_kind"]=q["requested_kind"]
                         items[index]=replacement
                         persist(index)
-    if not changed:
-        pending=[(row,rule_suggestions(row)) for row in items if not row.get("approved")]
-        pending=[(row,extra) for row,extra in pending if extra]
-        if len(pending)>1 and st.button(f"为 {len(pending)} 道待审核题补充缺失的忠实度、合规性规则"):
-            for row,extra in pending:
-                row["rules"][-1:-1]=extra
-            persist(index)
     if changed and len(items)<len(pool["slots"]):
         st.caption("请先保存或确认当前修改，再补充题目。")
     else:
         supplement(pool,code,kb)
     if st.button("发布黄金评测集",disabled=changed or count!=len(items),type="primary"):
-        body=dict(pool,release_mode="manual",
+        body=dict(pool,release_mode="manual",ability_axes=AXES,
                   retained_scenes=dict(Counter(x["scene"] for x in items)),
                   retained_types=dict(Counter(x["kind"] for x in items)))
         validate(dict(body=body,version=digest(body)))
@@ -331,6 +318,10 @@ def finish(pool,code):
         pool["generated"]=len(pool["items"])
     if "retained_types" not in pool:
         pool["items"]=[align_kind(q,kb) for q in pool["items"]]
+        for q in pool["items"]:
+            q["rules"]=question_rules(q)
+            if not q["rules"]:
+                q["approved"]=False
     st.caption("恢复码仅供本人使用，请妥善保存。云端重建后请使用下载的备份恢复。")
     st.code(code,language=None)
     if not pool.get("review_started") and pool["generated"]<len(plan):
@@ -448,21 +439,15 @@ def run(name,go):
     body=snapshot["body"]
     version=snapshot["version"]
     prefs=body["preferences"]
+    st.caption("模型作答后，裁判结合完整知识库和客服偏好判断业务可信度与偏好符合度。")
     st.success(f"黄金评测集已保存 · {version[:12]} · {len(items)} 题")
     st.download_button("下载黄金评测集（含完整知识库）",dump(snapshot).encode(),f"golden-{version[:12]}.json")
     if body.get("release_mode")=="manual":
         extend=len(body["items"])<len(body["slots"]) and st.button("补充题目并创建新版本")
-        suggest=any(rule_suggestions(q) for q in body["items"]) and st.button("补充忠实度、合规性规则并创建新版本")
-        if extend or suggest:
+        if extend:
             working=json.loads(dump(body))
             for field in ("retained_types","retained_scenes","release_mode"):
                 working.pop(field,None)
-            if suggest:
-                for row in working["items"]:
-                    extra=rule_suggestions(row)
-                    if extra:
-                        row["rules"][-1:-1]=extra
-                        row["approved"]=False
             working.pop("initial_version",None)
             working["review_started"]=True
             state.update(restored=dict(body=working,version=digest(working)),restore_code=secrets.token_hex(16))
@@ -470,7 +455,7 @@ def run(name,go):
     with st.expander("核对版本与内容"):
         st.text(prefs)
         st.text(knowledge(body["sources"]))
-        st.dataframe([{"问题":q["prompt"],"参考答案":q["answer"],"知识依据":"\n".join(q["quotes"]),"评分规则":dump(q["rules"])} for q in body["items"]],hide_index=True)
+        st.dataframe([{"问题":q["prompt"],"参考答案":q["answer"],"知识依据":"\n".join(q["quotes"]),"评分规则":dump(question_rules(q))} for q in body["items"]],hide_index=True)
     available=[m for m in load_models(ROOT/"config/siliconflow.yaml") if m.enabled]
     models=st.multiselect("候选模型",[m.name for m in available],default=[m.name for m in available],format_func=model_name)
     if not models:
@@ -481,7 +466,7 @@ def run(name,go):
         from datetime import datetime,timezone
         draft=dict(enterprise=True,name=name.strip(),industry="企业客服",snapshot=snapshot,
             tests=[i.model_dump(mode="json") for i in items],knowledge=items[0].context,preferences=prefs,
-            weights=dict.fromkeys(AXES,20),models=models,status="planned",scoring_scheme=VERSION,
+            weights=dict.fromkeys(AXES,25),models=models,status="planned",scoring_scheme=VERSION,
             cost_estimate=cost,created_at=datetime.now(timezone.utc).isoformat())
         folder=save_draft(draft)
         state.setdefault("own_plans",[]).append(folder.name)

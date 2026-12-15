@@ -15,7 +15,7 @@ import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/"src"),str(ROOT/"dashboard")]
-from llmdrift.enterprise import VERSION
+from llmdrift.enterprise import VERSION, AXES
 from llmdrift.config import load_models
 from llmdrift.text_service import ENTERPRISE_SCHEME
 from llmdrift.cost_estimate import estimate_cost
@@ -128,7 +128,14 @@ if route=="execute":
     with st.expander("预览"):
         st.write("候选模型 · "+"、".join(model_name(m) for m in d.get("models",[])))
         st.text("客服偏好 · "+d["preferences"])
-        st.table(pd.DataFrame([{"指标":k,"权重":v} for k,v in d.get("weights",{}).items()]))
+        weights=d.get("weights",{})
+        if "snapshot" in d and set(weights)!=set(AXES):
+            cache=folder/"preference.jsonl"
+            if not cache.exists() or not cache.stat().st_size or "业务可信度" in cache.read_text("utf8"):
+                weights=dict.fromkeys(AXES,25)
+            else:
+                st.caption("已有部分评分，本次续跑沿用原五项指标。")
+        st.table(pd.DataFrame([{"指标":k,"权重":v} for k,v in weights.items()]))
         st.dataframe([{"题源":"企业题" if t["id"].startswith("custom-") else "行业题","问题":text_zh(t["prompt"]),"参考答案":text_zh(t["reference_answer"])} for t in d["tests"]],hide_index=True)
         st.download_button("下载计划",(folder/"draft.json").read_bytes(),"评测计划.json",key=folder.name)
     if not running and d.get("snapshot",{}).get("body",{}).get("release_mode")=="automatic":

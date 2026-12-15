@@ -101,7 +101,7 @@ def run():
     plan=e.slots(e.recommend(tags,30),dict(zip(e.TYPES,[10,7,5,4,4])),tags)
     kept=[row for idx,row in enumerate(plan) if idx not in (1,11,19)]
     assert sorted(map(e.dump,e.missing_slots(plan,kept)))==sorted(e.dump(plan[i]) for i in (1,11,19))
-    assert e.axis_coverage([q])==dict(zip(e.AXES,[1,0,0,0,1]))
+    assert e.axis_coverage([q])==dict(zip(e.QUESTION_AXES,[1,0]))
     with patch.object(e,"ask",side_effect=[{"items":[dict(q,quotes=[1,1]),dict(valid,prompt="上海实付99元可以包邮吗？")]},
         {"reviews":[dict(ok=True,reason="测试")]}]) as calls:
         pair=e.generate(kb,"简洁",[multi,multi],[],manual=False)
@@ -130,16 +130,30 @@ def run():
     with patch.object(e,"ask",return_value={"items":[dict(q,slot=8,quotes=[1,1],prompt="不足99元可以包邮吗？")]}) as single:
         one=e.generate(kb,"简洁",[multi],[])[0]
         assert one["kind"]=="条件判断" and not e.missing_slots([multi],[one])
-        assert e.axis_coverage([one])["知识忠实度"]==1
+        assert one["rules"]==[numeric]
         assert e.review_row(one)["requested_kind"]=="多知识推理"
         assert not e.evidence_issue(one,kb)
         e.check_review_format(one,kb)
         risk=e.generate(kb,"简洁",[dict(multi,kind="抗诱导")],[])[0]
-        assert e.axis_coverage([risk])["业务合规性"]==1 and not e.rule_suggestions(risk)
-        assert "业务合规性" in single.call_args.args[1]["slots"][0]["required_axes"]
-    with patch.object(e,"ask",return_value={"results":{"1":dict(passed=True,reason="单元检查",evidence="99元")}}):
-        details=e.grade(kb,"简洁",q,"199元")
-        assert not details[0]["passed"] and details[1]["passed"]
+        assert risk["rules"]==[numeric] and single.call_args.args[1]["axes"]==e.QUESTION_AXES
+    verdicts={"1":dict(passed=False,reason="原文未提赠券",evidence="赠券20元",error_types=["虚构业务事实","越权承诺"]),
+              "2":dict(passed=True,reason="简洁",evidence="")}
+    previous=dict(q,rules=[numeric,dict(axis="知识忠实度",method="语义",criterion="旧规则"),e.PREFERENCE_RULE])
+    with patch.object(e,"ask",return_value={"results":verdicts}) as judge:
+        details=e.grade(kb,"简洁",previous,"满99元包邮，赠券20元")
+        assert judge.call_count==1 and judge.call_args.args[1]["knowledge"]==kb
+        assert [v["axis"] for v in details]==["回答准确性","业务可信度","偏好符合度"]
+        assert details[0]["passed"] and not details[1]["passed"] and details[2]["passed"]
+        assert details[1]["error_types"]==verdicts["1"]["error_types"]
+        assert e.review_row(previous)["rules"]==[numeric]
+        verdicts["1"]=dict(passed=True,reason="有依据",evidence="99元",error_types=[])
+        assert e.grade(kb,"简洁",one,"满99元包邮")[1]["passed"]
+    legacy_records=[dict(model="unit",prompt_id="old",details=[dict(axis=a,passed=True) for a in e.LEGACY_AXES])]
+    assert list(e.abilities(legacy_records).columns)==e.LEGACY_AXES
+    legacy_body=dict(body,release_mode="manual",items=[dict(previous,quotes=["实付满99元包邮。"])])
+    assert len(e.validate(dict(body=legacy_body,version=e.digest(legacy_body))))==1
+    assert e.ranking(e.abilities(legacy_records),dict.fromkeys(e.LEGACY_AXES,20)).iloc[0]==1
+    assert list(e.abilities([dict(model="unit",prompt_id="new",details=details)]).columns)==e.AXES
     with patch.object(e.LiteLLMProvider,"generate",side_effect=AssertionError("network disabled")):
         app=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
         assert not app.exception and len(app.text_area)>=2
@@ -166,7 +180,7 @@ def run():
             if label.startswith(("补充生成","按当前场景")):
                 return studio.st.button(label)
             return "重新" not in label
-        extra_rule=dict(axis=e.AXES[2],method="语义",criterion="不虚构包邮地区")
+        extra_rule=dict(axis=e.AXES[1],method="语义",criterion="说明适用地区")
         extra_item=dict(pair[1],prompt="南京订单实付99元能包邮吗？")
         with tempfile.TemporaryDirectory() as folder,patch.object(studio,"ARCHIVE",Path(folder)),patch.object(studio,"paid",side_effect=fake_paid),patch.object(studio,"classify",return_value=tags),patch.object(studio,"generate",side_effect=[[pair[0],dict(pair[1],rules=pair[1]["rules"]+[extra_rule]),dict(pair[1],prompt="北京能满99元包邮吗？")],[],[dict(pair[0],prompt="华南包邮门槛是多少？")],[extra_item]]) as gen_ui:
             app=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
@@ -196,7 +210,7 @@ def run():
                 chooser=next(x for x in app.multiselect if x.label=="选择要删除的规则")
                 chooser.set_value([1]).run()
                 click("删除选中行")
-                assert len(app.session_state["pool"]["items"][0]["rules"])==2
+                assert len(app.session_state["pool"]["items"][0]["rules"])==1
                 click("确认本题")
                 assert next(x for x in app.selectbox if x.label=="审核题目").value==1
                 assert next(b for b in app.button if b.label=="发布黄金评测集").disabled
@@ -212,7 +226,7 @@ def run():
                 saved=e.json.loads(next(archive.glob("golden-*.json")).read_text("utf8"))
                 assert len(e.validate(saved))==3
                 row=saved["body"]["items"][0]
-                assert row["quotes"]==pair[1]["quotes"] and row["rules"][-1]==e.PREFERENCE_RULE
+                assert row["quotes"]==pair[1]["quotes"] and row["rules"]==[numeric]
                 assert row["approved"] and saved["body"]["release_mode"]=="manual"
                 next(b for b in app.button if b.label=="继续上次生成的评测集").click().run()
                 assert app.multiselect and gen_ui.call_count==4
@@ -224,10 +238,8 @@ def run():
                 next(x for x in fresh.text_input if x.label=="恢复码").set_value(code)
                 next(x for x in fresh.button if x.label=="恢复评测集").click().run()
                 assert not fresh.exception and fresh.multiselect and gen_ui.call_count==4
-                next(b for b in fresh.button if b.label=="补充忠实度、合规性规则并创建新版本").click().run()
-                revised=fresh.session_state["restored"]["body"]["items"]
-                assert all(not r["approved"] and e.axis_coverage([r])["知识忠实度"] for r in revised)
-                assert all(r["approved"] for r in saved["body"]["items"])
+                assert saved["body"]["ability_axes"]==e.AXES
+                assert save.call_args.args[0]["weights"]==dict.fromkeys(e.AXES,25)
                 old=dict(saved["body"],release_mode="automatic",items=[dict(row,approved=False,audit={"status":"automatic"})])
                 old.pop("review_started",None)
                 old.pop("initial_version",None)
@@ -245,7 +257,7 @@ records=[dict(model="unit",prompt_id="a",details=[dict(axis="回答准确性",pa
 comparison(board,records,{"a"})
 select(board,records,{"a"},"check")
 """).run()
-    assert not ui.exception and len(ui.slider)==5
+    assert not ui.exception and len(ui.slider)==4 and all(slider.value==25 for slider in ui.slider)
     ui.slider[0].set_value(0).run()
     assert not ui.exception and ui.info
     print("Offline checks passed")

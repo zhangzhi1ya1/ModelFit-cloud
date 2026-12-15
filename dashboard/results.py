@@ -340,6 +340,8 @@ with tabs[2]:
                         if record.get("model")==model and record.get("prompt_id")==pid:
                             for v in record.get("details",[]):
                                 st.text(("通过" if v["passed"] else "未通过")+" · "+v["axis"]+" · "+v["method"]+" · "+v["criterion"])
+                                if v.get("error_types"):
+                                    st.text("错误类型 · "+"、".join(v["error_types"]))
                                 st.text("理由 · "+v["reason"]+"\n回答证据 · "+(v["evidence"] or "未找到对应内容"))
                             st.caption("独立偏好评分　"+str(record.get("value")))
                             if record.get("reason") and not __import__("re").search("[a-zA-Z]",record["reason"]):

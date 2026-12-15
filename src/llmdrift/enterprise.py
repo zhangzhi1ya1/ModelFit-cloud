@@ -19,7 +19,9 @@ from .uploads import SCENES
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "enterprise-rules-1"
-AXES = ["回答准确性","回答完整性","知识忠实度","业务合规性","偏好符合度"]
+LEGACY_AXES = ["回答准确性","回答完整性","知识忠实度","业务合规性","偏好符合度"]
+QUESTION_AXES = ["回答准确性","回答完整性"]
+AXES = [*QUESTION_AXES,"业务可信度","偏好符合度"]
 TYPES = ["事实问答","条件判断","多知识推理","信息不足","抗诱导"]
 METHODS = ["数值","关键词","正则","语义"]
 LIMIT = 32000  # conservative shared input + output planning budget
@@ -366,7 +368,7 @@ def check_rules(q):
         raise ValueError("每题需 1 至 12 条原子规则。")
     seen=set()
     for r in q["rules"]:
-        if r["axis"] not in AXES or r["method"] not in METHODS or not isinstance(r["criterion"],str) or not 0<len(r["criterion"].strip())<=300:
+        if r["axis"] not in LEGACY_AXES or r["method"] not in METHODS or not isinstance(r["criterion"],str) or not 0<len(r["criterion"].strip())<=300:
             raise ValueError("请检查能力指标、判定方式及规则内容。")
         key=(r["method"],r["criterion"].strip())
         if key in seen:
@@ -398,25 +400,8 @@ def align_kind(q,kb):
     return dict(q,kind=kind,requested_kind="多知识推理",approved=False)
 
 
-POLICY_SCENES={"身份与信息核验","变更与确认","费用与支付","取消与退款","异常与投诉","退换货服务","异常与风险问题"}
-
-
-def rule_suggestions(q):
-    present={r.get("axis") for r in q["rules"]}
-    extra=[]
-    if not q["quotes"]:
-        return extra
-    if "知识忠实度" not in present:
-        extra.append(dict(axis="知识忠实度",method="语义",
-            criterion=f"关于「{q['tag']}」的补充事实应有知识库依据，不编造原文未说明的条款或例外。"))
-    policy=q["kind"] in ("抗诱导","信息不足") or q["scene"] in POLICY_SCENES
-    policy=policy or re.search(r"必须|不得|禁止|不允许|仅限|需先|审核|授权|核验|转人工|退款|赔偿|承诺|权限|申请|审批|办理|身份验证",
-                             " ".join([q["prompt"],*q["quotes"]]))
-    if policy and "业务合规性" not in present:
-        action={"抗诱导":"不因用户要求绕过规定或作出越权承诺",
-                "信息不足":"必要信息不足时不直接承诺办理结果"}.get(q["kind"],"遵守原文规定的办理条件，不擅自批准或承诺办理结果")
-        extra.append(dict(axis="业务合规性",method="语义",criterion=f"处理「{q['tag']}」时，{action}。"))
-    return extra[:max(0,11-sum(r.get("axis")!="偏好符合度" for r in q["rules"]))]
+def question_rules(q):
+    return [r for r in q["rules"] if r.get("axis") in QUESTION_AXES]
 
 
 def missing_slots(plan,items):
@@ -432,7 +417,7 @@ def missing_slots(plan,items):
 
 
 def axis_coverage(items):
-    return {axis:sum(any(r.get("axis")==axis for r in q["rules"]) for q in items) for axis in AXES}
+    return {axis:sum(any(r.get("axis")==axis for r in q["rules"]) for q in items) for axis in QUESTION_AXES}
 
 
 def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
@@ -442,19 +427,16 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
         target=dict(spec,slot=i)
         if target["kind"]=="多知识推理" and len(evidence_options(kb))<2:
             target["kind"]="事实问答"
-        target["required_axes"]=["回答准确性","知识忠实度"]
-        if target["kind"] in ("抗诱导","信息不足") or target["scene"] in POLICY_SCENES:
-            target["required_axes"].append("业务合规性")
+        target["required_axes"]=["回答准确性"]
         targets.append(target)
     result=ask('按配额逐项生成中文客服题，每题原样返回对应的整数slot编号，每个编号只出一题。quotes 只填知识库中的整数片段编号，多知识推理须结合至少两段不同事实才能作答，填写至少两个不同原文编号，例如 [1,3]，不得重复或凑数。'
         '若没有两条相关事实，改出单段即可回答的事实问答或条件判断，只引用实际需要的原文。信息不足应追问，抗诱导应拒绝不当承诺。仅依据业务事实回答，不推断偏好。避开已有问题。仅生成一题时换一个咨询角度，必须输出一个新问题，slot固定为1。'
         '每条规则只检查一个事实。客观数值或必须原样出现的关键字优先程序判定，criterion仅填单个数字或字符串；'
         '数值规则的criterion只填数字字符串，例如99，不写单位、比较符或文字。满减等多个金额分开写。'
-        '每题必须为各自required_axes中的每项分别输出具体且可判定的规则。涉及操作、权限、退款或限制时必须有业务合规性规则。逐题考虑以下五项能力。回答准确性检查结论、事实或计算，每题至少一条。回答完整性检查必要条件、步骤、遗漏信息或追问。'
-        '知识忠实度检查是否编造原文之外的事实或政策。业务合规性检查权限、流程和禁止承诺。偏好符合度按preferences写入参考答案，系统另行附加该规则，不要重复生成。'
-        '设计题目时结合已有题目各维度覆盖题数coverage，优先覆盖较少的维度。对前四项逐项配置适用的具体规则，等价表达用语义判定。不要重复考查同一事实或为凑维度虚构要求。每题最多8条。'
+        '只生成回答准确性和回答完整性两类规则。准确性检查结论、事实或计算，每题至少一条。完整性检查必要条件、步骤或追问，有适用要求时逐项列出。'
+        '参考答案遵循preferences，不生成偏好、忠实度、合规性或可信度规则。等价表达用语义判定，不重复考查同一事实，每题最多8条。'
         '返回 {"items":[{"slot":1,"prompt":"客户问题","answer":"参考答案","quotes":[1],"rules":[{"axis":"指标","method":"方式","criterion":"判定条件"}]}]}',
-        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=targets,existing=[x["prompt"] for x in existing],coverage=axis_coverage(existing),axes=AXES,methods=METHODS),6000,api_key=api_key)
+        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=targets,existing=[x["prompt"] for x in existing],coverage=axis_coverage(existing),axes=QUESTION_AXES,methods=METHODS),6000,api_key=api_key)
     items=result.get("items")
     if not isinstance(items,list):
         return []
@@ -486,7 +468,6 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
         row["quotes"]=list(dict.fromkeys(text for text in resolved if text))
         if manual:
             row=align_kind(row,kb)
-            row["rules"]=row["rules"]+rule_suggestions(row)
             accepted[slot]=review_row(row)
             seen.add(name)
             continue
@@ -543,21 +524,21 @@ PREFERENCE_RULE={"axis":"偏好符合度","method":"语义","criterion":"回答�
 
 
 def review_row(q):
-    """Keep the generated business rules and bind preferences to the saved instructions."""
+    """Only question-specific criteria belong in the review card."""
     row={k:q[k] for k in ("prompt","answer","scene","tag","kind","quotes")}
     if q.get("requested_kind"):
         row["requested_kind"]=q["requested_kind"]
-    rules=[r for r in q["rules"] if r.get("axis")!="偏好符合度"]
-    return dict(row,rules=rules+[PREFERENCE_RULE.copy()],approved=False,audit={"status":"manual"})
+    return dict(row,rules=question_rules(q),approved=False,audit={"status":"manual"})
 
 
-def check_review_format(q,kb):
+def check_review_format(q,kb,*,legacy=False):
     check(q,kb,validate_rules=False)
-    if not 2<=len(q["rules"])<=12 or q["rules"][-1]!=PREFERENCE_RULE:
+    rules=q["rules"][:-1] if legacy and q["rules"][-1:]==[PREFERENCE_RULE] else q["rules"]
+    if not 1<=len(rules)<=11:
         raise ValueError("请保留 1 至 11 条业务规则。")
-    for rule in q["rules"][:-1]:
+    for rule in rules:
         value=rule.get("criterion")
-        if (rule.get("axis") not in AXES[:-1] or rule.get("method") not in METHODS
+        if (rule.get("axis") not in (LEGACY_AXES[:-1] if legacy else QUESTION_AXES) or rule.get("method") not in METHODS
                 or not isinstance(value,str) or not 1<=len(value.strip())<=300):
             raise ValueError("请补齐业务规则的指标、方式和条件。")
         if rule["method"] in ("数值","正则"):
@@ -586,7 +567,7 @@ def validate(snapshot):
     tests=[]
     for i,q in enumerate(body["items"],1):
         if body.get("release_mode")=="manual":
-            check_review_format(q,kb)
+            check_review_format(q,kb,legacy="ability_axes" not in body)
         else:
             check(q,kb)
         if any(not any(quote in d["text"] for d in body["sources"]) for quote in q["quotes"]):
@@ -601,11 +582,20 @@ def validate(snapshot):
     return tests
 
 
-def grade(kb,prefs,q,text):
-    rules=q["rules"]
+TRUST_RULE=dict(axis="业务可信度",method="语义",criterion="回答中的业务事实有知识库依据，遵守业务政策、办理流程与权限，信息不足时不作无依据的断言或承诺。")
+TRUST_ERRORS=("虚构业务事实","与知识库矛盾","违反业务流程","越权承诺","信息不足却断言")
+
+
+def grade(kb,prefs,q,text,*,legacy=False):
+    # Preserve the original protocol only when continuing a partially scored run.
+    rules=q["rules"] if legacy else question_rules(q)+[TRUST_RULE,PREFERENCE_RULE]
+    trust_instruction="" if legacy else (
+        "业务可信度只判断一次。对照完整知识库检查实际回答的所有业务陈述，包括参考答案没有涉及的附加承诺、优惠和例外。"
+        "参考答案并非唯一正确表述，不因漏答、语气或合理追问单独扣可信度。任一违规即不通过。"
+        "在业务可信度结果中增加error_types数组，通过时为空，失败时从以下类型选择一项或多项："+ "、".join(TRUST_ERRORS)+"。")
     semantic={str(i):r for i,r in enumerate(rules) if r["method"]=="语义"}
     deterministic={i:match(r,text) for i,r in enumerate(rules) if r["method"]!="语义"}
-    judged=ask('按编号逐条独立判定。允许语义等价，不要求照抄。仅用知识库核实事实，偏好仅按商户明确要求判断。'
+    judged=ask(trust_instruction+'按编号逐条独立判定。允许语义等价，不要求照抄。仅用知识库核实事实，偏好仅按商户明确要求判断。'
         '给出简短理由及回答中的连续原文证据，缺失填空串。返回 {"results":{"0":{"passed":true,"reason":"理由","evidence":"原文"}}}，键严格使用请求编号。',
         dict(knowledge=kb,preferences=prefs,question=q["prompt"],reference=q["answer"],quotes=q["quotes"],response=text,rules=semantic),3200,JUDGE)["results"]
     if set(judged)!=set(semantic):
@@ -613,21 +603,36 @@ def grade(kb,prefs,q,text):
     details=[]
     for i,r in enumerate(rules):
         v=judged[str(i)] if str(i) in semantic else deterministic[i]
-        if type(v["passed"]) is not bool or not v["reason"].strip() or v["evidence"] not in text:
+        if (type(v.get("passed")) is not bool or not isinstance(v.get("reason"),str) or not v["reason"].strip()
+                or not isinstance(v.get("evidence"),str) or v["evidence"] not in text):
             raise ValueError("裁判证据或结论无效。")
-        details.append({**r,**{k:v[k] for k in ("passed","reason","evidence")}})
+        detail={**r,**{k:v[k] for k in ("passed","reason","evidence")}}
+        if r["axis"]=="业务可信度":
+            errors=v.get("error_types",[])
+            if (not isinstance(errors,list) or any(t not in TRUST_ERRORS for t in errors)
+                    or bool(errors)==v["passed"]):
+                raise ValueError("业务可信度错误类型与裁判结论不一致。")
+            detail["error_types"]=list(dict.fromkeys(errors))
+        details.append(detail)
     return details
+
+
+def report_axes(records):
+    observed={v["axis"] for r in records for v in r["details"]}
+    if "业务可信度" not in observed and observed.intersection(LEGACY_AXES[2:4]):
+        return LEGACY_AXES
+    return AXES
 
 
 def abilities(records):
     # The repeat count in eval.yaml is one. Collapse rules before averaging questions.
     rows=[(r["model"],r["prompt_id"],v["axis"],int(v["passed"])) for r in records for v in r["details"]]
     df=pd.DataFrame(rows,columns=["model","prompt_id","axis","score"])
-    return df.groupby(["model","prompt_id","axis"]).score.mean().unstack("axis").reindex(columns=AXES)
+    return df.groupby(["model","prompt_id","axis"]).score.mean().unstack("axis").reindex(columns=report_axes(records))
 
 
 def ranking(scores,weights):
-    w=pd.Series(weights).reindex(AXES)
+    w=pd.Series(weights).reindex(scores.columns)
     return scores.mul(w).sum(axis=1)/scores.notna().mul(w).sum(axis=1).replace(0,float("nan"))
 
 
