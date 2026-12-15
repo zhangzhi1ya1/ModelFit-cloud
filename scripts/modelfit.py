@@ -10,7 +10,7 @@ sys.path.insert(0,str(ROOT/'src'))
 os.environ.setdefault('LITELLM_LOCAL_MODEL_COST_MAP','True')
 os.environ.setdefault('DEEPEVAL_TELEMETRY_OPT_OUT','1')
 from llmdrift.datasets.schema import load_dataset
-from llmdrift.text_service import compose,source_group,CUSTOM,SCORING_SCHEME,validate_weights
+from llmdrift.text_service import compose,source_group,CUSTOM,ENTERPRISE_SCHEME,validate_weights
 from llmdrift.config import load_models
 
 
@@ -29,7 +29,7 @@ def main():
         validate_weights(draft.get('weights',{}))
     except ValueError as exc:
         parser.error(str(exc))
-    if draft.get('scoring_scheme') != SCORING_SCHEME:
+    if draft.get('scoring_scheme') != ENTERPRISE_SCHEME:
         parser.error('该计划使用旧版评分方式，请重新保存计划')
     items=load_dataset(path/'golden.jsonl')
     own=[i for i in items if source_group(i.id)==CUSTOM]

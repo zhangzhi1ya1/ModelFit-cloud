@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/"src"),str(ROOT/"dashboard")]
 from llmdrift.merchant import save_draft
 from llmdrift.config import load_models
-from llmdrift.text_service import compose, INDUSTRIES, source_group, SCORING_SCHEME
+from llmdrift.text_service import compose, INDUSTRIES, source_group, ENTERPRISE_SCHEME
 from llmdrift.cost_estimate import estimate_cost
 from llmdrift.uploads import parse_upload, build_items, template, SCENES, FIELDS, EXAMPLE
 from selection import DEFAULT, get_data
@@ -132,7 +132,7 @@ if route=="execute":
         st.table(pd.DataFrame([{"指标":k,"权重":v} for k,v in d.get("weights",{}).items()]))
         st.dataframe([{"题源":"企业题" if t["id"].startswith("custom-") else "行业题","问题":text_zh(t["prompt"]),"参考答案":text_zh(t["reference_answer"])} for t in d["tests"]],hide_index=True)
         st.download_button("下载计划",(folder/"draft.json").read_bytes(),"评测计划.json",key=folder.name)
-    if d.get("scoring_scheme")!=SCORING_SCHEME:
+    if d.get("scoring_scheme")!=ENTERPRISE_SCHEME:
         st.warning("该计划使用旧版评分方式，请在新建评测中重新保存。")
         st.stop()
     from llmdrift.datasets.schema import load_dataset
@@ -227,9 +227,22 @@ st.subheader("01　项目命名")
 left,right=st.columns([2,1])
 name=left.text_input("项目名称",value="文本客服选型",max_chars=80)
 industry=right.selectbox("所属行业",list(INDUSTRIES))
-st.subheader("02　上传企业评测集")
+st.subheader("02　上传企业知识库与评测集")
+with st.expander("查看历史填写案例（不参与正式评测）"):
+    st.download_button("甜虾派知识库",(ROOT/"datasets/knowledge.md").read_bytes(),"案例知识库.md")
+    st.download_button("历史行业评测案例",(ROOT/"datasets/industry_benchmarks.jsonl").read_bytes(),"案例.jsonl")
+kb=st.file_uploader("企业知识库（必填，UTF-8 TXT/MD）",type=["txt","md"],key="knowledge")
+if not kb:
+    st.stop()
+try:
+    knowledge=kb.getvalue().decode("utf-8-sig").strip()
+    if not knowledge or len(knowledge)>30000:
+        raise ValueError()
+except (UnicodeError,ValueError):
+    st.error("知识库须为非空UTF-8文本，最多30000字；请先检查模型上下文容量。")
+    st.stop()
 st.download_button("下载表格模板与填写说明",template("xlsx"),"文本客服评测模板.xlsx")
-st.caption("建议上传三十道以上的企业题目。")
+st.caption("请填写30道题，问题和参考答案必填；客观字符串规则选填。")
 upload=st.file_uploader("企业文本评测集（必填）",type=["xlsx","csv","jsonl"])
 if not upload:
     st.stop()
@@ -248,16 +261,21 @@ table.insert(0,"编号",list(range(1,len(rows)+1)))
 edited=st.data_editor(table,disabled=["编号"],hide_index=True,key="data-"+hashlib.sha256(content).hexdigest(),
                       column_config={"场景":st.column_config.SelectboxColumn(options=SCENES,required=True)})
 try:
-    own=build_items(edited.fillna("").to_dict("records"))
+    own=build_items(edited.fillna("").to_dict("records"),knowledge)
     selected=compose(own,industry)
 except ValueError as exc:
     st.error(str(exc))
     st.stop()
 tests=[i.model_dump(mode="json") for i in selected]
 faith=sum(bool(i.context) for i in selected)
-confirmed=True
+confirmed=st.checkbox("我已审核参考答案、知识库及客观匹配规则")
 st.subheader("03　客服偏好与候选模型")
 prefs=st.text_area("文本客服偏好",DEFAULT,max_chars=400).strip() or DEFAULT
+st.caption("偏好规则需明确适用条件及通过标准；以下为本地候选规则，可编辑后确认。")
+from llmdrift.uploads import preference_candidates
+rules=st.text_area("偏好判定规则（每行一条）",value="\n".join(preference_candidates(prefs)),key="pref-rules-"+digest(prefs))
+confirmed=confirmed and bool(rules.strip()) and st.checkbox("确认偏好判定规则")
+prefs=prefs+"\n具体服务要求：\n"+rules.strip()
 names=["准确性","安全性","经济性","及时性","个性化适配度"]
 weights={k:c.number_input(k+"权重",0,100,20,key="weight-"+k) for k,c in zip(names,st.columns(5))}
 limits={}
@@ -278,9 +296,9 @@ with st.expander("费用明细"):
                           for r in estimate['models']]))
     st.caption('按已配置价格估算，包含回答与裁判费用；文本长度和重试会影响实际扣费。')
 plan=dict(enterprise=True,industry=industry,name=name.strip(),scope=industry+" · "+str(len(selected))+" 题",
-          tests=tests,knowledge="\n".join(dict.fromkeys(i.context for i in selected if i.context)),
+          tests=tests,knowledge=knowledge,
           preferences=prefs,weights=weights,limits=limits,models=models,status="planned",
-          scoring_scheme=SCORING_SCHEME,source_weights={'enterprise':.7,'industry':.3},cost_estimate=estimate)
+          scoring_scheme=ENTERPRISE_SCHEME,source_weights={'enterprise':1.0},cost_estimate=estimate)
 signature=digest(plan)
 existing=next((folder for folder,d in drafts if d.get("signature")==signature),None)
 if existing:

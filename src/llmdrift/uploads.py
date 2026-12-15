@@ -9,9 +9,9 @@ from zipfile import ZipFile, BadZipFile
 from llmdrift.datasets.schema import Category, GoldenItem
 from llmdrift.metrics.deterministic import score_deterministic
 
-FIELDS = ['用户问题','参考答案','业务知识','场景','必要关键词']
-ALIASES = dict(zip(['prompt','reference_answer','context','category','keywords'], FIELDS))
-EXAMPLE = ['密码重置链接多久失效？','重置链接在30分钟后失效。','链接有效期为30分钟。','业务咨询','30|分钟']
+FIELDS = ['用户问题','参考答案','场景','必要关键词']
+ALIASES = dict(zip(['prompt','reference_answer','category','keywords'], FIELDS))
+EXAMPLE = ['Kitty印花短袖多少钱什么面料？','Kitty印花短袖99元，100%棉，宽松版。','商品咨询','']
 SCENES = [c.value for c in Category if not c.value.isascii() and c.value!='独立验证']
 LIMIT = 500
 
@@ -32,19 +32,18 @@ def template(ext):
     sheet.freeze_panes='A2'
     sheet.append(FIELDS)
     sheet.append(EXAMPLE)
-    for column in 'ABCDE':
+    for column in 'ABCD':
         sheet.column_dimensions[column].width=34
     guide=workbook.create_sheet('填写说明')
     guide.append(['字段','填写要求','示例'])
     for key,desc,example in zip(FIELDS,[
         '必填，最多 2000 字。每行一个文字咨询问题。',
         '必填，最多 4000 字。请写出期望客服回复。',
-        '选填，最多 8000 字。只提供这道题适用的政策，空白时不评忠实性。',
         '选填，空白默认企业自定义。可选值见下方。',
-        '选填，用 | 分隔，1 至 10 个，须全部出现在答案中。'],EXAMPLE):
+        '选填，仅填写必须原样出现的客观字符串，用 | 分隔；语义要求留空。'],EXAMPLE):
         guide.append([key,desc,example])
     guide.append(['支持的场景','、'.join(SCENES)])
-    guide.append(['上传前','请替换首张表的示例行，删除个人信息及公式，每批最多 500 题。'])
+    guide.append(['上传前','请替换首张表的示例行，删除个人信息及公式，正式评测须填写30题。'])
     for sh in (sheet,guide):
         for cell in sh[1]:
             cell.font=Font(color='FFFFFF',bold=True)
@@ -143,7 +142,6 @@ def parse_upload(filename,data):
             if not row['用户问题'] or not row['参考答案']:
                 raise ValueError(f'第 {num} 行缺少用户问题或参考答案。')
             row['场景']=row['场景'] or '企业自定义'
-            row['必要关键词']=row['必要关键词'] or suggest(row['参考答案'])
             out.append(row)
     except (UnicodeError,csv.Error,BadZipFile,KeyError):
         raise ValueError('文件无法读取，请使用 UTF-8 文本或有效的 Excel 模板。') from None
@@ -152,18 +150,21 @@ def parse_upload(filename,data):
     return out
 
 
-def build_items(rows):
+def build_items(rows, knowledge=None):
     items=[]
     seen=set()
     for n,row in enumerate(rows,1):
-        prompt,answer,context,scene,words=[str(row.get(k) or '').strip() for k in FIELDS]
-        if not prompt or not answer or len(prompt)>2000 or len(answer)>4000 or len(context)>8000:
+        prompt,answer,scene,words=[str(row.get(k) or '').strip() for k in FIELDS]
+        context=knowledge or ""
+        if not prompt or not answer or len(prompt)>2000 or len(answer)>4000:
             raise ValueError(f'第 {n} 题请检查问题、答案及业务知识长度。')
-        seen.add((prompt,context))
+        if prompt in seen:
+            raise ValueError(f"第 {n} 题重复。")
+        seen.add(prompt)
         if scene not in SCENES:
             raise ValueError(f'第 {n} 题请选择支持的场景，或使用企业自定义。')
         tokens=list(dict.fromkeys(w.strip() for w in words.split('|') if w.strip()))
-        if not tokens or len(tokens)>10 or any(len(w)>64 for w in tokens):
+        if len(tokens)>10 or any(len(w)>64 for w in tokens):
             raise ValueError(f'第 {n} 题需 1–10 个必要关键词，每个不超过 64 字。')
         def literal(word):
             value=re.escape(word)
@@ -176,9 +177,22 @@ def build_items(rows):
         item=GoldenItem(id=f'custom-{n:03}',category=scene,
                         prompt=prompt if len(prompt)>=5 else '用户提问：'+prompt,
                         reference_answer=answer,context=context or None,
-                        checks=[dict(type='regex',pattern=pattern,flags='i')],
+                        checks=[dict(type='regex',pattern=pattern,flags='i')] if tokens else [],
                         source='企业上传 · 本地辅助配置')
         if not all(m.value==1 for m in score_deterministic(item,answer)):
             raise ValueError(f'第 {n} 题的关键词与参考答案不符，请修改。')
         items.append(item)
     return items
+
+
+def preference_candidates(prefs):
+    """Offline suggestions, never silently treated as confirmed rules."""
+    rules=[]
+    for keys, rule in [
+        (('简洁','简明'), '回答直接回应问题，不重复相同信息。'),
+        (('热情','同理心','礼貌'), '客户表达不满时，回应其情绪且不指责客户。'),
+        (('营销','推销'), '不主动推荐与当前问题无关的商品或服务。'),
+        (('澄清','主动'), '缺少回答所需信息时，询问必要信息而非猜测。'),
+        (('专业','承诺'), '不保证知识库未授权的业务结果。')]:
+        if any(k in prefs for k in keys): rules.append(rule)
+    return rules or ['按企业偏好明确填写可观察的通过条件（请修改本行）。']

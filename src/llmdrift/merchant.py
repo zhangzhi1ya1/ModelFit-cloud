@@ -149,10 +149,10 @@ def evaluate_merchant(path,weights):
     models=[m for m in load_models(ROOT/'config/siliconflow.yaml') if m.enabled]
     items=load_dataset(path/'golden.jsonl')
     if draft.get('enterprise'):
-        from llmdrift.text_service import source_group, CUSTOM, compose, SCORING_SCHEME, validate_weights
+        from llmdrift.text_service import source_group, CUSTOM, compose, ENTERPRISE_SCHEME, validate_weights
         validate_weights(weights)
         own=[i for i in items if source_group(i.id)==CUSTOM]
-        if draft.get('scoring_scheme')!=SCORING_SCHEME or items!=compose(own,draft['industry']):
+        if draft.get('scoring_scheme')!=ENTERPRISE_SCHEME or items!=compose(own,draft['industry']):
             raise ValueError('评测题目与当前行业配置不一致')
         choices=draft.get('models',[])
         models=[m for m in models if m.name in choices]

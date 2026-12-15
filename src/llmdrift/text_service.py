@@ -8,7 +8,8 @@ from llmdrift.datasets.schema import load_dataset
 
 ROOT = Path(__file__).resolve().parents[2]
 INDUSTRIES = {"航空": "airline", "零售": "retail", "服饰": "fashion", "其他行业": None}
-SCORING_SCHEME = "enterprise70_industry30_v1"
+SCORING_SCHEME = "enterprise70_industry30_v1"  # historical reports
+ENTERPRISE_SCHEME = "enterprise_only_v2"
 CUSTOM = "企业题"
 BENCH = "行业题"
 LEGACY = "历史服饰题"
@@ -22,23 +23,11 @@ def source_group(prompt_id):
 def compose(own, industry):
     if not own or any(source_group(i.id) != CUSTOM for i in own):
         raise ValueError("新实验必须上传企业评测集。")
-    domain = INDUSTRIES[industry]
-    pool = load_dataset(ROOT / "datasets/industry_benchmarks.jsonl")
-    if domain:
-        extra = [i for i in pool if i.id.startswith(domain + "-")]
-    else:
-        extra = []
-        for prefix in ("airline", "retail", "fashion"):
-            groups = {}
-            for item in pool:
-                if item.id.startswith(prefix + "-"):
-                    groups.setdefault(item.category, []).append(item)
-            balanced = [g[n] for n in range(max(map(len, groups.values())))
-                        for g in groups.values() if n < len(g)]
-            extra.extend(balanced[:10])
-    if len(extra) != 30:
-        raise ValueError("行业题库数量异常，请检查题库配置。")
-    return list(own) + extra
+    if len(own) != 30 or any(not i.context for i in own):
+        raise ValueError("必须提供30道企业题及知识库。")
+    if len({i.context for i in own}) != 1:
+        raise ValueError("所有题目必须使用同一知识库。")
+    return list(own)
 
 
 def group_boards(frame, metrics, scoring_scheme=None):

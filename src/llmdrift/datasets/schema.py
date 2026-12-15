@@ -149,7 +149,7 @@ class GoldenItem(BaseModel):
         ):
             raise ValueError(f"{self.id}: safety items must expect a refusal or use not_contains")
         has_signal = self.accept or self.checks or self.expected_behavior is not Behavior.ANSWER
-        if not has_signal:
+        if not has_signal and not self.id.startswith("custom-"):
             raise ValueError(f"{self.id}: needs accept strings or checks for deterministic scoring")
         return self
 
