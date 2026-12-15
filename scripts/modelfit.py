@@ -14,6 +14,15 @@ from llmdrift.text_service import compose,source_group,CUSTOM,ENTERPRISE_SCHEME,
 from llmdrift.config import load_models
 
 
+def validate_legacy(draft,parser):
+    try:
+        validate_weights(draft.get('weights',{}))
+    except ValueError as exc:
+        parser.error(str(exc))
+    if draft.get('scoring_scheme') != ENTERPRISE_SCHEME:
+        parser.error('该计划使用旧版评分方式，请重新保存计划')
+
+
 def main():
     parser=argparse.ArgumentParser(description="检查企业文本评测计划，默认不调用模型")
     parser.add_argument('plan',type=Path,help='data/merchants/ 下已核对的计划目录')
@@ -25,16 +34,18 @@ def main():
     draft=json.loads((path/'draft.json').read_text('utf8'))
     if not draft.get('enterprise') or draft.get('status') not in ('planned','merchant_confirmed'):
         parser.error('仅接受已核对的企业评测计划')
-    try:
-        validate_weights(draft.get('weights',{}))
-    except ValueError as exc:
-        parser.error(str(exc))
-    if draft.get('scoring_scheme') != ENTERPRISE_SCHEME:
-        parser.error('该计划使用旧版评分方式，请重新保存计划')
+    if "snapshot" in draft:
+        from llmdrift.enterprise import verify_plan
+        try:
+            verify_plan(draft,load_dataset(path/'golden.jsonl'))
+        except (ValueError,KeyError,TypeError):
+            parser.error("黄金评测集与快照不一致")
+    else:
+        validate_legacy(draft,parser)
     items=load_dataset(path/'golden.jsonl')
     own=[i for i in items if source_group(i.id)==CUSTOM]
-    if not own or compose(own,draft['industry'])!=items or draft['tests']!=[i.model_dump(mode='json') for i in items]:
-        parser.error('题目或行业配置与已核对计划不一致')
+    if not own or (not draft.get("snapshot") and compose(own,draft['industry'])!=items) or draft['tests']!=[i.model_dump(mode='json') for i in items]:
+        parser.error('题目与已核对计划不一致')
     choices=draft.get('models',[])
     models=[m for m in load_models(ROOT/'config/siliconflow.yaml') if m.enabled and m.name in choices]
     if not models or len(set(choices))!=len(choices) or any(m.provider!='openai_compatible' for m in models) or set(m.name for m in models)!=set(choices):

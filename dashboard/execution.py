@@ -49,7 +49,7 @@ def progress(total,models,completed,errors,preferences,history,now):
     # Until a phase has observable throughput use a rough planning estimate.
     remaining=max(0,total-completed)
     pending=max(0,total-errors-preferences)
-    phase="回答与质量评分" if remaining else ("偏好评分" if pending else "保存报告")
+    phase="回答与质量评分" if remaining else ("规则与偏好评分" if pending else "保存报告")
     observed=preferences if not remaining else completed
     if history.get("phase")!=phase or observed<history["start"]:
         history.update(phase=phase,start=observed,since=now)
@@ -83,7 +83,7 @@ def monitor(folder,total,models):
     timer=st.session_state.setdefault("timer-"+folder.name,{})
     phase,fraction,minutes=progress(total,models,done,errors,prefs,timer,time.monotonic())
     st.progress(fraction,text=f"{phase} · {int(fraction*100)}%")
-    st.caption(f"已处理回答 {done}/{total} · 调用失败 {errors-skipped} · 自动跳过 {skipped} · 已完成偏好评分 {prefs}/{total-errors}")
+    st.caption(f"已处理回答 {done}/{total} · 调用失败 {errors-skipped} · 自动跳过 {skipped} · 已完成规则与偏好评分 {prefs}/{total-errors}")
     if balance:
         st.warning("硅基流动返回余额不足，部分回答或评分缺失。连续失败后会自动跳过该模型的后续题目。")
     if phase=="保存报告":

@@ -15,12 +15,11 @@ import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/"src"),str(ROOT/"dashboard")]
-from llmdrift.merchant import save_draft
+from llmdrift.enterprise import VERSION
 from llmdrift.config import load_models
-from llmdrift.text_service import compose, source_group, ENTERPRISE_SCHEME
+from llmdrift.text_service import ENTERPRISE_SCHEME
 from llmdrift.cost_estimate import estimate_cost
-from llmdrift.uploads import parse_upload, build_items, template, SCENES, FIELDS, EXAMPLE
-from selection import DEFAULT, get_data
+from selection import get_data
 from presentation import model_name, text_zh
 
 st.set_page_config(page_title="ModelFit",layout="wide")
@@ -132,7 +131,7 @@ if route=="execute":
         st.table(pd.DataFrame([{"指标":k,"权重":v} for k,v in d.get("weights",{}).items()]))
         st.dataframe([{"题源":"企业题" if t["id"].startswith("custom-") else "行业题","问题":text_zh(t["prompt"]),"参考答案":text_zh(t["reference_answer"])} for t in d["tests"]],hide_index=True)
         st.download_button("下载计划",(folder/"draft.json").read_bytes(),"评测计划.json",key=folder.name)
-    if d.get("scoring_scheme")!=ENTERPRISE_SCHEME:
+    if d.get("scoring_scheme") not in (ENTERPRISE_SCHEME,VERSION):
         st.warning("该计划使用旧版评分方式，请在新建评测中重新保存。")
         st.stop()
     from llmdrift.datasets.schema import load_dataset
@@ -140,7 +139,7 @@ if route=="execute":
         candidates=[m for m in load_models(ROOT/"config/siliconflow.yaml") if m.enabled and m.name in d["models"]]
         if set(m.name for m in candidates)!=set(d["models"]):
             raise ValueError
-        cost=estimate_cost(load_dataset(folder/"golden.jsonl"),candidates,d["preferences"])
+        cost=estimate_cost(load_dataset(folder/"golden.jsonl"),candidates,d["preferences"],snapshot=d.get("snapshot"))
     except (ValueError,OSError,KeyError):
         st.error("无法核对题库、模型或价格，请检查计划。")
         st.stop()
@@ -225,125 +224,10 @@ if route=="runs":
 st.title("新建文本客服评测")
 st.subheader("01　项目命名")
 name=st.text_input("项目名称",value="文本客服选型",max_chars=80)
-industry="未指定"  # Keep the saved plan compatible with existing readers.
-st.subheader("02　企业知识库")
-knowledge_template="""企业知识库
-请将方括号中的提示替换为真实资料，删除不适用的条目和本行说明。
-
-一、业务范围
-[企业提供哪些产品或服务？适用哪些客户、地区和渠道？]
-
-二、产品与服务
-[逐项填写名称、价格、计费单位、功能及适用条件。]
-
-三、办理流程与业务政策
-[按业务场景填写受理条件、所需资料、办理步骤、时限、费用和例外情况。]
-
-四、客服权限与人工转接
-[哪些事项可直接答复？哪些需要核实或转人工？哪些结果禁止承诺？]
-
-五、信息不足时的处理
-[哪些情况需要追问？应确认哪些必要信息？无法核实时如何答复？]
-"""
-st.download_button("下载企业知识库模板",knowledge_template.encode("utf-8-sig"),"企业知识库模板.txt",mime="text/plain")
-kb=st.file_uploader("上传企业知识库（必填，TXT / MD）",type=["txt","md"],key="knowledge")
-knowledge=None
-if kb is not None:
-    try:
-        knowledge=kb.getvalue().decode("utf-8-sig").strip()
-        if not knowledge or len(knowledge)>30000 or any(ord(c)<32 and c not in "\n\r\t" for c in knowledge):
-            raise ValueError()
-    except (UnicodeError,ValueError):
-        knowledge=None
-        st.error("知识库须为非空 UTF-8 文本，最多 30,000 字。")
-
-if not knowledge:
-    st.stop()
-if not set(knowledge.splitlines()).difference(knowledge_template.splitlines()) or any(
-    line.startswith("[") and line in knowledge for line in knowledge_template.splitlines()
-):
-    st.error("请填写企业知识库模板，删除提示文字后重新上传。")
-    st.stop()
-
-from golden_draft import draft_excel
-st.subheader("03　审核黄金评测集")
-kb_id=digest(knowledge)
-if st.session_state.get("draft_kb")!=kb_id:
-    st.session_state["draft_sheet"]=draft_excel(knowledge)
-    st.session_state["draft_kb"]=kb_id
-st.download_button("下载黄金评测集草稿（30 题）",st.session_state["draft_sheet"],"黄金评测集草稿.xlsx",
-                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-st.caption("请下载草稿，审核问题、填写参考答案后回传。")
-with st.expander("黄金评测集填写说明"):
-    st.markdown("""根据知识库中的业务主题和通用客服场景生成草稿。部分问题的批注附有相关原文。
-
-- 请替换不适用的问题，保留 **30 道不重复的题目**，逐题填写参考答案。
-- 场景可修改。必要关键词选填，仅填写必须原样出现的内容，多个用 `|` 分隔。
-- 保留首张工作表的表头，上传前删除个人信息和公式。支持 XLSX、CSV、JSONL，最大 5 MB。""")
-upload=st.file_uploader("上传已审核的黄金评测集（必填）",type=["xlsx","csv","jsonl"],key="golden-"+kb_id)
-if upload is None:
-    st.stop()
-content=upload.getvalue()
+from studio import run
 try:
-    rows=parse_upload(upload.name,content)
-    if len(rows)!=30:
-        raise ValueError(f"黄金评测集需填写 30 道题，当前为 {len(rows)} 道。")
+    run(name,go)
 except ValueError as exc:
-    st.error(str(exc))
-    st.stop()
-except Exception:
-    st.error("文件无法读取，请用模板重新保存。")
-    st.stop()
-
-table=pd.DataFrame(rows)
-table.insert(0,"编号",list(range(1,len(rows)+1)))
-edited=st.data_editor(table,disabled=["编号"],hide_index=True,key="data-"+kb_id+hashlib.sha256(content).hexdigest(),
-                      column_config={"场景":st.column_config.SelectboxColumn(options=SCENES,required=True)})
-try:
-    own=build_items(edited.fillna("").to_dict("records"),knowledge)
-    selected=compose(own,industry)
-except ValueError as exc:
-    st.error(str(exc))
-    st.stop()
-tests=[i.model_dump(mode="json") for i in selected]
-faith=sum(bool(i.context) for i in selected)
-confirmed=st.checkbox("我已审核参考答案、知识库及客观匹配规则",key="approved-"+digest(tests))
-st.subheader("04　客服偏好与候选模型")
-prefs=st.text_area("文本客服偏好",DEFAULT,max_chars=400).strip() or DEFAULT
-st.caption("偏好规则需明确适用条件及通过标准；以下为本地候选规则，可编辑后确认。")
-from llmdrift.uploads import preference_candidates
-rules=st.text_area("偏好判定规则（每行一条）",value="\n".join(preference_candidates(prefs)),key="pref-rules-"+digest(prefs))
-confirmed=confirmed and bool(rules.strip()) and st.checkbox("确认偏好判定规则")
-prefs=prefs+"\n具体服务要求：\n"+rules.strip()
-names=["准确性","安全性","经济性","及时性","个性化适配度"]
-weights={k:c.number_input(k+"权重",0,100,20,key="weight-"+k) for k,c in zip(names,st.columns(5))}
-limits={}
-if sum(weights.values())!=100:
-    st.error("权重之和须为一百，当前为"+str(sum(weights.values()))+"。")
-available=[m for m in load_models(ROOT/"config/siliconflow.yaml") if m.enabled]
-models=st.multiselect("候选模型",[m.name for m in available],default=[m.name for m in available],format_func=model_name)
-try:
-    estimate=estimate_cost(selected,[m for m in available if m.name in models],prefs)
-except ValueError as exc:
-    st.error(str(exc))
-    st.stop()
-st.write(f"预计本次测试费用约 {estimate['lower_cny']:.2f}—{estimate['upper_cny']:.2f} 元")
-with st.expander("费用明细"):
-    st.table(pd.DataFrame([{'模型':model_name(r['model']),
-                           '回答费用（元）':f"{r['answer_lower_cny']:.3f}—{r['answer_upper_cny']:.3f}",
-                           '裁判费用（元）':f"{r['judge_lower_cny']:.3f}—{r['judge_upper_cny']:.3f}"}
-                          for r in estimate['models']]))
-    st.caption('按已配置价格估算，包含回答与裁判费用；文本长度和重试会影响实际扣费。')
-plan=dict(enterprise=True,industry=industry,name=name.strip(),scope=industry+" · "+str(len(selected))+" 题",
-          tests=tests,knowledge=knowledge,
-          preferences=prefs,weights=weights,limits=limits,models=models,status="planned",
-          scoring_scheme=ENTERPRISE_SCHEME,source_weights={'enterprise':1.0},cost_estimate=estimate)
-signature=digest(plan)
-existing=next((folder for folder,d in drafts if d.get("signature")==signature),None)
-if existing:
-    st.success("这份计划已经保存，可在执行评测中查看。")
-elif st.button("保存并前往执行评测",type="primary",disabled=not(confirmed and name.strip() and sum(weights.values())==100 and models)):
-    saved = save_draft(dict(plan,signature=signature,created_at=datetime.now(timezone.utc).isoformat()))
-    st.session_state.setdefault("own_plans", []).append(saved.name)
-    go("execute")
-
+    st.error(str(exc) if type(exc) is ValueError else "资料格式或模型返回内容无效，请检查后重试。")
+except (KeyError,IndexError,TypeError,AttributeError,RecursionError):
+    st.error("资料、版本快照或模型返回字段不完整，请检查后重试。")

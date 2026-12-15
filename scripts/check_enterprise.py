@@ -1,0 +1,91 @@
+"""Offline contract checks. Never calls model services or creates real evaluation records."""
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+root=Path(__file__).resolve().parents[1]
+sys.path[:0]=[str(root/"src"),str(root/"dashboard")]
+os.environ.update(LITELLM_LOCAL_MODEL_COST_MAP="True",DEEPEVAL_TELEMETRY_OPT_OUT="1")
+from llmdrift import enterprise as e
+from llmdrift.cost_estimate import estimate_cost
+from streamlit.testing.v1 import AppTest
+import pandas as pd
+
+
+def ensure_rejected(fn):
+    try:
+        fn()
+    except ValueError:
+        return
+    raise AssertionError("Expected validation failure")
+
+
+def run():
+    docs=[dict(source="测试",text="实付满99元包邮。限大陆。")]
+    kb=e.knowledge(docs)
+    tags=[dict(scene="物流配送",tag="运费",quotes=["实付满99元包邮"])]
+    spec=e.slots(e.recommend(tags,1),{"事实问答":1},tags)
+    q=dict(**spec[0],prompt="包邮条件有哪些？",answer="大陆实付满99元包邮。",quotes=["实付满99元包邮"],
+           rules=[dict(axis=e.AXES[0],method="数值",criterion="99"),dict(axis=e.AXES[-1],method="语义",criterion="简洁")])
+    assert not e.match(q["rules"][0],"199元")["passed"]
+    assert e.match(q["rules"][0],"99.00元")["passed"]
+    ensure_rejected(lambda:e.budget("字"*40000))
+    ensure_rejected(lambda:e.unique([q,q]))
+    ensure_rejected(lambda:e.check(dict(q,quotes=["不支持退款"]),kb))
+    body=dict(sources=docs,items=[q],prompt_version=e.VERSION,preferences="简洁",tags=tags,slots=spec)
+    ensure_rejected(lambda:e.validate(dict(version=e.digest(body),body=body)))
+    q["approved"]=True
+    snapshot=dict(version=e.digest(body),body=body)
+    items=e.validate(snapshot)
+    assert estimate_cost(items,[e.GEN],"简洁",snapshot=snapshot)["upper_cny"]>0
+    counts=e.abilities([dict(model="unit",prompt_id=str(i),details=[dict(axis=e.AXES[0],passed=v) for v in values])
+                        for i,values in enumerate([[True,False,False],[True]])])
+    scores=counts.groupby(level="model").mean()
+    assert abs(e.ranking(scores,dict.fromkeys(e.AXES,20)).iloc[0]-2/3)<1e-9
+    assert e.abilities([]).empty
+    with patch.object(e,"ask",side_effect=[{"items":[q]},{"reviews":[dict(ok=True,reason="单元检查")]}]):
+        assert e.generate(kb,"简洁",spec,[])[0]["audit"]["ok"]
+    with patch.object(e,"ask",return_value={"results":{"1":dict(passed=True,reason="单元检查",evidence="99元")}}):
+        details=e.grade(kb,"简洁",q,"199元")
+        assert not details[0]["passed"] and details[1]["passed"]
+    with patch.object(e.LiteLLMProvider,"generate",side_effect=AssertionError("network disabled")):
+        app=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
+        assert not app.exception and len(app.text_area)>=2
+        app.session_state["published"]={snapshot["version"]:snapshot}
+        app.radio[0].set_value("复用已发布版本").run()
+        assert not app.exception and app.multiselect
+        app.sidebar.button[2].click().run()
+        next(b for b in app.button if b.label=="查看报告").click().run()
+        assert not app.exception and len(app.tabs)==5
+        import studio
+        with patch.object(studio,"paid",side_effect=lambda label,*args: "重新" not in label),patch.object(studio,"classify",return_value=tags),patch.object(studio,"generate",return_value=[dict(q,approved=False,audit=dict(ok=True,reason="检查"))]):
+            app=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
+            app.text_area[1].set_value(docs[0]["text"]).run()
+            for widget in app.selectbox:
+                widget.select(widget.options[0])
+            with patch.object(studio,"slots",return_value=spec):
+                app.run()
+
+                assert not app.exception and any(b.label=="确认本题" for b in app.button)
+                assert next(b for b in app.button if b.label=="发布黄金评测集").disabled
+                app.checkbox[0].check().run()
+                next(b for b in app.button if b.label=="确认本题").click().run()
+                next(b for b in app.button if b.label=="发布黄金评测集").click().run()
+                assert not app.exception and app.multiselect
+    ui=AppTest.from_string("""
+from ability_report import comparison,select
+import pandas as pd
+board=pd.DataFrame([dict(model="unit",latency_p50_ms=2.,cost_list_per_query_usd=.1,error_rate=0.)])
+records=[dict(model="unit",prompt_id="a",details=[dict(axis="回答准确性",passed=True)])]
+comparison(board,records,{"a"})
+select(board,records,{"a"},"check")
+""").run()
+    assert not ui.exception and len(ui.slider)==5
+    ui.slider[0].set_value(0).run()
+    assert not ui.exception and ui.info
+    print("Offline checks passed")
+
+
+if __name__=="__main__":
+    run()

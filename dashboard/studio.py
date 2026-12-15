@@ -1,0 +1,285 @@
+"""Enterprise workflow. Each paid action requires a separate button press."""
+import json
+import math
+import os
+from collections import Counter
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+from dotenv import dotenv_values
+
+from llmdrift.config import load_models
+from llmdrift.cost_estimate import estimate_cost
+from llmdrift.enterprise import (AXES, TYPES, METHODS, GEN, JUDGE, ROOT, VERSION, LIMIT,
+    budget, check, classify, digest, dump, generate, knowledge, price, recommend, slots, unique, validate)
+from llmdrift.merchant import fetch_page, save_draft
+from llmdrift.uploads import SCENES
+from presentation import model_name
+
+state=st.session_state
+
+
+def paid(label,cost,key):
+    st.caption(f"预计费用约 {cost:.3f} 元，按配置列价及预留输出估算，实际以服务商账单为准。")
+    ready=os.getenv("MODELFIT_API_KEY") or dotenv_values(ROOT/".env").get("MODELFIT_API_KEY")
+    if not ready:
+        st.info("尚未配置硅基流动密钥，可浏览配置或复用已发布版本。")
+    ok=st.checkbox("同意将本次资料发送至硅基流动并承担调用费用",key="pay"+key)
+    return st.button(label,key="call"+key,type="primary",disabled=not ready or not ok) and ok and ready
+
+
+def sources():
+    st.subheader("02　企业知识库")
+    urls=st.text_area("公开网页地址（每行一个）",height=80)
+    if st.button("读取网页",disabled=not urls.strip()):
+        pages=[]
+        for url in dict.fromkeys(urls.split()):
+            try:
+                text,_,final=fetch_page(url)
+                if not text.strip():
+                    raise ValueError()
+                pages.append(dict(source=final,original=url,text=text))
+            except Exception:
+                st.error("网页无法读取，请检查地址或粘贴正文。")
+                return None
+        state["pages"]=(urls,pages)
+    previous,docs=state.get("pages",("",[]))
+    docs=list(docs) if previous==urls else []
+    files=st.file_uploader("上传资料（可多选）",type=["txt","md","csv","json","jsonl","html"],accept_multiple_files=True)
+    manual=st.text_area("手动输入或补充业务资料",height=140)
+    if urls.strip() and not docs:
+        st.info("请先读取网址，或清空地址后使用其他资料。")
+        return None
+    for f in files:
+        try:
+            docs.append(dict(source=f.name,text=f.getvalue().decode("utf-8-sig")))
+        except UnicodeError:
+            st.error("请将文本文件另存为 UTF-8。")
+            return None
+    if manual.strip():
+        docs.append(dict(source="手动输入",text=manual))
+    if not docs:
+        return None
+    if any(not d["text"].strip() for d in docs):
+        raise ValueError("资料中存在空文件。")
+    kb=knowledge(docs)
+    with st.expander("查看完整资料与来源"):
+        st.text(kb)
+    size=budget(kb,12000)
+    st.caption(f"{len(docs)} 份资料 · 预计 {size-12000:,} 词元 · 平台预算 {LIMIT:,}，预留 12,000 用于问题、指令与输出。")
+    return docs
+
+
+def preferences():
+    st.subheader("03　客服偏好")
+    a,b=st.columns(2)
+    values={}
+    for col,k,options in [(a,"回复长度",["简短直接","适中","详细分步"]),(b,"沟通语气",["专业正式","自然亲切","温柔可爱"]),
+                          (a,"推荐策略",["仅按需推荐","主动推荐合适选项","不主动推荐"]),(b,"追问策略",["缺少必要信息才追问","先追问再建议","给出条件式建议并追问"])]:
+        values[k]=col.selectbox(k,options,index=None,placeholder="请选择")
+    extra=st.text_area("自定义要求（选填）",max_chars=800)
+    if not all(values.values()):
+        return None
+    return "；".join(k+"："+v for k,v in values.items())+("；"+extra if extra else "")
+
+
+def quotas(title,counts,key):
+    st.markdown("**"+title+"**")
+    table=pd.DataFrame([dict(类别=k,题数=v) for k,v in counts.items()])
+    edited=st.data_editor(table,disabled=["类别"],hide_index=True,key=key,
+        column_config={"题数":st.column_config.NumberColumn(min_value=0,max_value=60,step=1,required=True)})
+    result=dict(zip(edited.类别,map(int,edited.题数)))
+    st.caption(f"合计 {sum(result.values())} 题")
+    return result
+
+
+def review(pool,kb,prefs,key,fee):
+    items=pool["items"]
+    if not items:
+        st.info("已删除全部题目，请重新生成。")
+        if st.button("重新配置"):
+            del state["pool"]
+            st.rerun()
+        return
+    count=sum(bool(q.get("approved")) for q in items)
+    st.subheader("05　逐题审核")
+    if len(items)<pool["generated"]:
+        st.caption(f"原配额 {pool['generated']} 题，已删除 {pool['generated']-len(items)} 题。发布时只保留已确认的题目。")
+    st.progress(count/len(items),text=f"已确认 {count} / {len(items)}")
+    with st.expander("查看保留题目的分布"):
+        st.table(pd.crosstab(pd.Series([q["scene"] for q in items],name="场景"),pd.Series([q["kind"] for q in items],name="类型")))
+    index=st.selectbox("审核题目",range(len(items)),format_func=lambda i:
+        f"{i+1} · {'已确认' if items[i].get('approved') else '待审核'} · {items[i]['prompt'][:50]}",key="pick"+key)
+    q=items[index]
+    token=key+str(index)+digest({k:v for k,v in q.items() if k!="approved"})
+    with st.container(border=True):
+        st.write(" · ".join(q[k] for k in ("scene","tag","kind")))
+        st.caption("切换题目前请先保存或确认。")
+        with st.expander("核对商户偏好与原始资料"):
+            st.text(prefs)
+            st.text(kb)
+        audit=q["audit"]
+        (st.info if audit["ok"] else st.warning)("生成时核验 · "+audit["reason"])
+        edited=q.copy()
+        edited["prompt"]=st.text_area("用户问题",q["prompt"],key="p"+token)
+        edited["answer"]=st.text_area("参考答案",q["answer"],key="a"+token)
+        edited["quotes"]=st.text_area("知识依据（每行一段原文）","\n".join(q["quotes"]),key="q"+token).splitlines()
+        st.markdown("**原子评分规则**")
+        df=st.data_editor(pd.DataFrame(q["rules"])[["axis","method","criterion"]],hide_index=True,num_rows="dynamic",
+            column_config={"axis":st.column_config.SelectboxColumn("能力指标",options=AXES,required=True),
+            "method":st.column_config.SelectboxColumn("方式",options=METHODS,required=True),
+            "criterion":st.column_config.TextColumn("通过条件或匹配值",required=True,width="large")},key="r"+token)
+        edited["rules"]=df.to_dict("records")
+        if edited!=q and q.get("approved"):
+            q["approved"]=False
+            st.warning("内容已有变化，请重新确认。")
+        ok=st.checkbox("已核对问题、参考答案、依据及每条评分规则",key="ok"+token)
+        a,b,c=st.columns(3)
+        if a.button("确认本题",disabled=not ok,key="accept"+token,type="primary"):
+            check(edited,kb)
+            if any(not any(text in d["text"] for d in pool["sources"]) for text in edited["quotes"]):
+                raise ValueError("依据须来自资料正文。")
+            unique(items[:index]+[edited]+items[index+1:])
+            if not audit["ok"] and digest([edited[k] for k in ("answer","prompt","quotes")])==audit.get("original"):
+                raise ValueError("核验存在疑点，请修订题目、答案或知识依据，或重新生成。")
+            items[index]=dict(edited,approved=True)
+            st.rerun()
+        if b.button("保存为待审核",key="save"+token):
+            check(edited,kb)
+            items[index]=dict(edited,approved=False)
+            st.rerun()
+        if c.button("删除本题",key="del"+token):
+            items.pop(index)
+            st.rerun()
+        with st.expander("重新生成本题"):
+            if paid("按原场景与类型重新生成",fee,token):
+                spec={k:q[k] for k in ("scene","tag","kind")}
+                items[index]=generate(kb,prefs,[spec],items)[0]
+                st.rerun()
+    if st.button("发布黄金评测集",disabled=not all(x.get("approved") for x in items),type="primary"):
+        body=json.loads(dump(pool))
+        body["retained_scenes"]=dict(Counter(x["scene"] for x in items))
+        body["retained_types"]=dict(Counter(x["kind"] for x in items))
+        snapshot=dict(body=body,version=digest(body))
+        validate(snapshot)
+        state.setdefault("published",{})[snapshot["version"]]=snapshot
+        state["released"]=(key,snapshot["version"])
+        st.rerun()
+
+
+def configure(docs,prefs):
+    kb=knowledge(docs)
+    kid=digest(docs)
+    cache=state.get("analysis",{})
+    st.subheader("04　场景与题型配额")
+    if cache.get("id")!=kid:
+        if paid("提取二级标签",price(GEN,budget(kb)+600,3500),kid):
+            with st.spinner("正在读取完整知识库"):
+                state["analysis"]=dict(id=kid,tags=classify(kb))
+            st.rerun()
+        return None
+    tags=cache["tags"]
+    st.caption("频次为标签对应的去重原文片段数，用于推荐题数，不代表真实咨询量。")
+    st.dataframe([{"一级场景":t["scene"],"二级标签":t["tag"],"频次":len(t["quotes"]),"原文":"；".join(t["quotes"])} for t in tags],hide_index=True)
+    a,b=st.columns(2)
+    with a:
+        scenes=quotas("业务场景",recommend(tags),"scenes"+kid)
+    with b:
+        types=quotas("问题类型",dict(zip(TYPES,[10,7,5,4,4])),"types"+kid)
+    plan=slots(scenes,types,tags)
+    config=dict(sources=docs,preferences=prefs,tags=tags,scenes=scenes,types=types,prompt_version=VERSION,
+                generator=GEN.model,judge=JUDGE.model,slots=plan)
+    key=digest(config)
+    if state.get("pool_key") not in (None,key) and state.get("pool",{}).get("items"):
+        st.warning("配置已变化。重新出题将替换未发布的候选题，已发布的版本不受影响。")
+        if not st.button("按新配置重建候选题"):
+            return None
+    if state.get("pool_key")!=key:
+        state.update(pool_key=key,pool=dict(config,items=[],generated=0))
+        state.pop("released",None)
+    pool=state["pool"]
+    fee=price(GEN,budget(kb)+3500,6000)+price(JUDGE,budget(kb)+8000,2000)
+    if pool["generated"]<len(plan):
+        batches=math.ceil((len(plan)-pool["generated"])/5)
+        st.caption(f"已生成 {pool['generated']} / {len(plan)} 题 · 剩余 {batches} 批，每批出题和核验各 1 次。")
+        if paid("生成并核验候选题",fee*batches,"gen"+key+str(pool["generated"])):
+            bar=st.progress(pool["generated"]/len(plan))
+            while pool["generated"]<len(plan):
+                offset=pool["generated"]
+                pool["items"].extend(generate(kb,prefs,plan[offset:offset+5],pool["items"]))
+                pool["generated"]=len(pool["items"])
+                bar.progress(pool["generated"]/len(plan))
+            st.rerun()
+        return None
+    if state.get("released",(None,))[0]==key:
+        version=state["released"][1]
+        if st.button("继续编辑并创建新版本"):
+            del state["released"]
+            st.rerun()
+        return state["published"][version]
+    review(pool,kb,prefs,key,fee)
+
+
+def create():
+    docs=sources()
+    if not docs:
+        return
+    prefs=preferences()
+    if prefs:
+        return configure(docs,prefs)
+
+
+def run(name,go):
+    reuse=st.radio("数据集来源",["新建黄金评测集","复用已发布版本"],horizontal=True)
+    if reuse.startswith("复用"):
+        versions=state.setdefault("published",{})
+        for plan_id in state.get("own_plans",[]):
+            saved=ROOT/"data/merchants"/plan_id/"draft.json"
+            if saved.exists():
+                prior=json.loads(saved.read_text("utf8")).get("snapshot")
+                if prior:
+                    versions[prior["version"]]=prior
+        file=st.file_uploader("导入已发布的黄金评测集快照",type=["json"])
+        if file:
+            if file.size>5_000_000:
+                raise ValueError("快照过大。")
+            obj=json.loads(file.getvalue())
+            validate(obj)
+            versions[obj["version"]]=obj
+        if not versions:
+            st.info("请导入此前下载的快照。")
+            return
+        version=st.selectbox("黄金评测集版本",list(versions),format_func=lambda v:v[:12])
+        snapshot=versions[version]
+    else:
+        snapshot=create()
+    if not snapshot:
+        return
+    items=validate(snapshot)
+    body=snapshot["body"]
+    version=snapshot["version"]
+    prefs=body["preferences"]
+    st.success(f"黄金评测集 · {version[:12]} · {len(items)} 题")
+    st.download_button("下载版本快照（含完整知识库，请妥善保管）",dump(snapshot).encode(),f"golden-{version[:12]}.json")
+    st.caption("云端会话结束后可导入快照复用，无需重新出题。")
+    with st.expander("核对版本与内容"):
+        st.text(prefs)
+        st.text(knowledge(body["sources"]))
+        st.dataframe([{"问题":q["prompt"],"参考答案":q["answer"],"评分规则":dump(q["rules"])} for q in body["items"]])
+    available=[m for m in load_models(ROOT/"config/siliconflow.yaml") if m.enabled]
+    models=st.multiselect("候选模型",[m.name for m in available],default=[m.name for m in available],format_func=model_name)
+    if not models:
+        return
+    cost=estimate_cost(items,[m for m in available if m.name in models],prefs,snapshot=snapshot)
+    st.write(f"预计评测费用 {cost['lower_cny']:.2f}—{cost['upper_cny']:.2f} 元")
+    confirmed=st.checkbox("确认使用此版本的知识库、客服指令及已审核的黄金评测集",key="reuse"+version)
+    if st.button("保存并前往执行评测",type="primary",disabled=not confirmed or not name.strip()):
+        from datetime import datetime,timezone
+        draft=dict(enterprise=True,name=name.strip(),industry="企业客服",snapshot=snapshot,
+            tests=[i.model_dump(mode="json") for i in items],knowledge=items[0].context,preferences=prefs,
+            weights=dict.fromkeys(AXES,20),models=models,status="planned",scoring_scheme=VERSION,
+            cost_estimate=cost,created_at=datetime.now(timezone.utc).isoformat())
+        folder=save_draft(draft)
+        state.setdefault("own_plans",[]).append(folder.name)
+        go("execute")

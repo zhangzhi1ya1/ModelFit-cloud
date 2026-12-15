@@ -14,7 +14,8 @@ with FileLock(str(sample) + ".lock"):
     # importers remain in memory. Refresh them together only on a v1 upgrade.
     service = sys.modules.get("llmdrift.text_service")
     uploads = sys.modules.get("llmdrift.uploads")
-    if (service is not None and not hasattr(service, "ENTERPRISE_SCHEME")) or (
+    cost_module = sys.modules.get("llmdrift.cost_estimate")
+    if (cost_module and "snapshot" not in cost_module.estimate_cost.__code__.co_varnames) or (service is not None and not hasattr(service, "ENTERPRISE_SCHEME")) or (
         uploads is not None and not hasattr(uploads, "preference_candidates")
     ):
         for name in tuple(sys.modules):

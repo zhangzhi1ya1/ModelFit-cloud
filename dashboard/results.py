@@ -154,6 +154,9 @@ cards=[
 st.html('<div class="mf-summary">'+"".join("<article>"+info(label,note)+"<strong>"+value+"</strong></article>" for label,value,note in cards)+"</div>")
 tabs=st.tabs(["模型对比","场景适应性","评测详情与问题分析","商业选型","实验配置"])
 with tabs[0]:
+    if "snapshot" in draft:
+        from ability_report import comparison
+        comparison(board,pref,items)
     st.subheader("模型表现")
     show_table(board)
     st.subheader("成本与速度")
@@ -275,6 +278,9 @@ with tabs[2]:
         matched=matched[matched.error_type.notna()]
     elif mode=="评分缺失":
         matched=matched[matched.quality_score.isna() | matched.result_id.isin(view_metrics[view_metrics.value.isna()].result_id)]
+    elif mode=="规则未通过" and "snapshot" in draft:
+        failures={(r["model"],r["prompt_id"]) for r in pref if any(not v["passed"] for v in r["details"])}
+        matched=matched.loc[[(m,p) in failures for m,p in zip(matched.model_name,matched.prompt_id)]]
     elif mode!="全部":
         judge=view_metrics.name.str.startswith("judge_")
         failed=view_metrics[view_metrics.value.lt(1)&(judge if mode=="裁判未满分" else ~judge)]
@@ -290,6 +296,10 @@ with tabs[2]:
         st.dataframe(comparison,use_container_width=True,height=min(320,70+36*len(ids)))
         pid=st.selectbox("问题编号",ids,format_func=lambda p:question_label(p)+" · "+text_zh(items[p].prompt[:60]))
         item=items[pid]
+        if "snapshot" in draft:
+            q=draft["snapshot"]["body"]["items"][list(items).index(pid)]
+            st.text(" · ".join([q["scene"],q["tag"],q["kind"]]))
+            st.text("知识依据 · "+" / ".join(q["quotes"]))
         st.markdown("**用户问题**")
         st.text(text_zh(item.prompt))
         st.markdown("**参考答案**")
@@ -328,6 +338,9 @@ with tabs[2]:
                             st.text(metric_feedback(metric))
                     for record in pref:
                         if record.get("model")==model and record.get("prompt_id")==pid:
+                            for v in record.get("details",[]):
+                                st.text(("通过" if v["passed"] else "未通过")+" · "+v["axis"]+" · "+v["method"]+" · "+v["criterion"])
+                                st.text("理由 · "+v["reason"]+"\n回答证据 · "+(v["evidence"] or "未找到对应内容"))
                             st.caption("独立偏好评分　"+str(record.get("value")))
                             if record.get("reason") and not __import__("re").search("[a-zA-Z]",record["reason"]):
                                 st.text(record["reason"])
@@ -342,6 +355,9 @@ with tabs[2]:
 with tabs[3]:
     if run.status!="completed":
         st.info("评测未完成，暂不推荐。")
+    elif "snapshot" in draft:
+        from ability_report import select
+        select(board,pref,items,rid)
     elif not archive and scheme!=SCORING_SCHEME and sum(source_group(p)==CUSTOM for p in items)<=len(items)/2:
         st.info("历史实验的企业题未占多数，仅供查看。")
     else:
@@ -352,6 +368,10 @@ with tabs[3]:
 with tabs[4]:
     st.subheader("运行快照")
     st.table(configuration_table(cfg))
+    if "snapshot" in draft:
+        st.text("黄金评测集版本 · "+draft["snapshot"]["version"][:12])
+        st.download_button("下载黄金评测集快照",json.dumps(draft["snapshot"],ensure_ascii=False).encode(),"golden.json")
+        st.download_button("下载逐条规则判定",(Path(source)/"preference.json").read_bytes(),"verdicts.json")
     if archive:
         report=ROOT/"docs/NATIVE_EXPERIMENT_REPORT.md"
         if report.exists():

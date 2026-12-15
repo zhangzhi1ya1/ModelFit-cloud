@@ -67,7 +67,7 @@ def fetch_page(url,redirects=0):
         import re
         charset=re.search(r'charset=([\w-]+)',response.getheader('Content-Type',''))
         parser=PageParser();parser.feed(body.decode(charset.group(1) if charset else 'utf-8',errors='replace'))
-        return '\n'.join(parser.text)[:25000],parser.links,url
+        return '\n'.join(parser.text),parser.links,url
     finally:conn.close()
 
 
@@ -150,10 +150,15 @@ def evaluate_merchant(path,weights):
     items=load_dataset(path/'golden.jsonl')
     if draft.get('enterprise'):
         from llmdrift.text_service import source_group, CUSTOM, compose, ENTERPRISE_SCHEME, validate_weights
-        validate_weights(weights)
-        own=[i for i in items if source_group(i.id)==CUSTOM]
-        if draft.get('scoring_scheme')!=ENTERPRISE_SCHEME or items!=compose(own,draft['industry']):
-            raise ValueError('评测题目与当前行业配置不一致')
+        if "snapshot" in draft:
+            from llmdrift.enterprise import verify_plan,grade,abilities
+            verify_plan(draft,items)
+            questions=dict(zip((item.id for item in items),draft["snapshot"]["body"]["items"]))
+        else:
+            validate_weights(weights)
+            own=[i for i in items if source_group(i.id)==CUSTOM]
+            if draft.get('scoring_scheme')!=ENTERPRISE_SCHEME or items!=compose(own,draft['industry']):
+                raise ValueError('评测题目与当前行业配置不一致')
         choices=draft.get('models',[])
         models=[m for m in models if m.name in choices]
         if not models or len(set(choices))!=len(choices) or set(choices)!=set(m.name for m in models):
@@ -182,17 +187,29 @@ def evaluate_merchant(path,weights):
     lookup={i.id:i for i in items}
     for row in frame.itertuples():
         if row.error_type or any(p['model']==row.model_name and p['prompt_id']==row.prompt_id for p in pref):continue
-        metric=preference_metric(judge,draft['preferences'],bool(draft.get('enterprise')));judge._measure(metric,LLMTestCase(input=lookup[row.prompt_id].prompt,actual_output=row.response_text))
-        record=dict(model=row.model_name,prompt_id=row.prompt_id,value=metric.score,reason=metric.reason)
+        if "snapshot" in draft:
+            details=grade(draft["knowledge"],draft["preferences"],questions[row.prompt_id],row.response_text)
+            values=[v["passed"] for v in details if v["axis"]=="偏好符合度"]
+            record=dict(model=row.model_name,prompt_id=row.prompt_id,value=sum(values)/len(values),details=details)
+        else:
+            metric=preference_metric(judge,draft['preferences'],bool(draft.get('enterprise')));judge._measure(metric,LLMTestCase(input=lookup[row.prompt_id].prompt,actual_output=row.response_text))
+            record=dict(model=row.model_name,prompt_id=row.prompt_id,value=metric.score,reason=metric.reason)
         pref.append(record)
         with preference_cache.open('a',encoding='utf-8') as f:f.write(json.dumps(record,ensure_ascii=False)+'\n')
-    frame[frame.quality_score.lt(1)|frame.error_type.notna()].to_csv(path/'bad_cases.csv',index=False,encoding='utf-8-sig')
+    failures={(r["model"],r["prompt_id"]) for r in pref if any(not v["passed"] for v in r.get("details",[]))}
+    failed_rules=pd.Series([(m,p) in failures for m,p in zip(frame.model_name,frame.prompt_id)],index=frame.index,dtype=bool)
+    frame[frame.quality_score.lt(1)|frame.error_type.notna()|failed_rules].to_csv(path/'bad_cases.csv',index=False,encoding='utf-8-sig')
     metrics.to_csv(path/'metrics.csv',index=False,encoding='utf-8-sig')
     frame.to_json(path/'raw_results.jsonl',orient='records',lines=True,force_ascii=False,date_format='iso')
     leaderboard(frame,metrics).to_csv(path/'native_summary.csv',index=False,encoding='utf-8-sig')
     grouped[grouped.题源.eq('合并')].to_csv(path/'summary.csv',index=False,encoding='utf-8-sig')
     (path/'preference.json').write_text(json.dumps(pref,ensure_ascii=False),encoding='utf-8')
     metadata=dict(run_id=result.run_id,evaluated_at=datetime.now(UTC).isoformat(),source='real API',preferences=draft['preferences'],weights=weights,dataset=cfg.dataset,judge=cfg.judge.model_dump(mode='json'),generation=cfg.generation.model_dump(),models=[m.model_dump() for m in models],prices={k:v.model_dump(mode='json') for k,v in load_pricing(ROOT/'config/pricing.yaml').items()})
+    if "snapshot" in draft:
+        scores=abilities(pref)
+        scores.to_csv(path/"question_scores.csv",encoding="utf-8-sig")
+        scores.groupby(level="model").mean().to_csv(path/"abilities.csv",encoding="utf-8-sig")
+        metadata.update(golden_version=draft["snapshot"]["version"],prompt_version=draft["snapshot"]["body"]["prompt_version"])
     metadata.update(scoring_scheme=draft.get('scoring_scheme'),source_weights=draft.get('source_weights'),cost_estimate=draft.get('cost_estimate'))
     (path/'metadata.json').write_text(json.dumps(metadata,ensure_ascii=False,indent=2),encoding='utf-8')
     return result.run_id

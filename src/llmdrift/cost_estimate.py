@@ -15,7 +15,7 @@ def estimate_tokens(text):
     return math.ceil(sum(1.5 if ord(c) > 127 else 1/3 for c in text))
 
 
-def estimate_cost(items, models, preferences, prices=None, cfg=None):
+def estimate_cost(items, models, preferences, prices=None, cfg=None, snapshot=None):
     cfg = cfg or load_eval_config(ROOT/'config/eval.yaml')
     prices = prices or load_pricing(ROOT/'config/pricing.yaml')
     judge_price = prices.get(cfg.judge.model)
@@ -29,11 +29,16 @@ def estimate_cost(items, models, preferences, prices=None, cfg=None):
         for ratio, response, judge_output in ((.8, min(128, cfg.generation.max_tokens), 200),
                                                (1.2, cfg.generation.max_tokens, 1200)):
             answer_cost = judge_cost = 0.
-            for item in items:
+            for ix,item in enumerate(items):
                 prompt = render_prompt(item)
                 answer_input = math.ceil(ratio * estimate_tokens(cfg.generation.system_prompt + preferences + prompt)) + 32
                 answer_cost += (answer_input*price.input_per_1m + response*price.output_per_1m)/1e6
                 contents = [prompt+item.reference_answer, item.prompt+preferences]
+                if snapshot:
+                    import json
+                    contents[1]=prompt+preferences+json.dumps(snapshot["body"]["items"][ix],ensure_ascii=False)
+                    if ratio>1:
+                        judge_cost+=(3200-judge_output)*judge_price.output_per_1m/1e6
                 if item.context:
                     contents.append(prompt+item.context)
                 for content in contents:

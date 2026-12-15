@@ -13,3 +13,4 @@ tabulate>=0.9
 openpyxl>=3.1.5,<4
 deepeval==4.3.2
 filelock>=3.13,<4
+regex>=2024.5.15
