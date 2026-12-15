@@ -153,9 +153,8 @@ if route=="execute":
         st.stop()
     if st.session_state.get("interrupted")==folder.name:
         st.error("评测未完成，请检查计划、密钥和账户余额。已有记录会保留。")
-    from dotenv import dotenv_values
-    if not (os.getenv("MODELFIT_API_KEY") or dotenv_values(ROOT/".env").get("MODELFIT_API_KEY")):
-        st.error("请先配置硅基流动密钥。")
+    from access_key import key_ready, current_key
+    if not key_ready():
         st.stop()
     if (folder/"results.db").exists():
         st.warning("该计划存在未完成的记录，继续执行可能产生额外费用。")
@@ -165,7 +164,7 @@ if route=="execute":
         try:
             st.session_state[job]=subprocess.Popen(
                 [sys.executable,"-X","utf8",str(ROOT/"scripts/modelfit.py"),str(folder),"--confirm-paid-run"],
-                cwd=ROOT,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                cwd=ROOT,env={**os.environ,"MODELFIT_API_KEY":current_key()},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         except OSError:
             st.error("无法启动评测，请检查本机运行环境。")
         else:

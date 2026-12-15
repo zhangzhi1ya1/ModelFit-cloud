@@ -1,13 +1,12 @@
 """Enterprise workflow. Each paid action requires a separate button press."""
 import json
 import math
-import os
 from collections import Counter
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-from dotenv import dotenv_values
+from access_key import key_ready, current_key
 
 from llmdrift.config import load_models
 from llmdrift.cost_estimate import estimate_cost
@@ -23,9 +22,7 @@ state=st.session_state
 
 def paid(label,cost,key):
     st.caption(f"预计费用约 {cost:.3f} 元，按配置列价及预留输出估算，实际以服务商账单为准。")
-    ready=os.getenv("MODELFIT_API_KEY") or dotenv_values(ROOT/".env").get("MODELFIT_API_KEY")
-    if not ready:
-        st.info("尚未配置硅基流动密钥，可浏览配置。")
+    ready=key_ready()
     ok=st.checkbox("同意将本次资料发送至硅基流动并承担调用费用",key="pay"+key)
     return st.button(label,key="call"+key,type="primary",disabled=not ready or not ok) and ok and ready
 
@@ -160,7 +157,7 @@ def review(pool,kb,prefs,key,fee):
         with st.expander("重新生成本题"):
             if paid("按原场景与类型重新生成",fee,token):
                 spec={k:q[k] for k in ("scene","tag","kind")}
-                items[index]=generate(kb,prefs,[spec],items)[0]
+                items[index]=generate(kb,prefs,[spec],items,api_key=current_key())[0]
                 st.rerun()
     if st.button("发布黄金评测集",disabled=not all(x.get("approved") for x in items),type="primary"):
         body=json.loads(dump(pool))
@@ -181,7 +178,7 @@ def configure(docs,prefs):
     if cache.get("id")!=kid:
         if paid("提取二级标签",price(GEN,budget(kb)+600,3500),kid):
             with st.spinner("正在读取完整知识库"):
-                state["analysis"]=dict(id=kid,tags=classify(kb))
+                state["analysis"]=dict(id=kid,tags=classify(kb,api_key=current_key()))
             st.rerun()
         return None
     tags=cache["tags"]
@@ -212,7 +209,7 @@ def configure(docs,prefs):
             bar=st.progress(pool["generated"]/len(plan))
             while pool["generated"]<len(plan):
                 offset=pool["generated"]
-                pool["items"].extend(generate(kb,prefs,plan[offset:offset+5],pool["items"]))
+                pool["items"].extend(generate(kb,prefs,plan[offset:offset+5],pool["items"],api_key=current_key()))
                 pool["generated"]=len(pool["items"])
                 bar.progress(pool["generated"]/len(plan))
             st.rerun()
