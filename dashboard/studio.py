@@ -24,13 +24,14 @@ def paid(label,cost,key):
     st.caption(f"预计费用约 {cost:.3f} 元，按配置列价及预留输出估算，实际以服务商账单为准。")
     ready=os.getenv("MODELFIT_API_KEY") or dotenv_values(ROOT/".env").get("MODELFIT_API_KEY")
     if not ready:
-        st.info("尚未配置硅基流动密钥，可浏览配置或复用已发布版本。")
+        st.info("尚未配置硅基流动密钥，可浏览配置。")
     ok=st.checkbox("同意将本次资料发送至硅基流动并承担调用费用",key="pay"+key)
     return st.button(label,key="call"+key,type="primary",disabled=not ready or not ok) and ok and ready
 
 
 def sources():
     st.subheader("02　企业知识库")
+    st.caption("网址导入、文件上传、手动输入任选一种即可，也可以组合使用。")
     urls=st.text_area("公开网页地址（每行一个）",height=80)
     if st.button("读取网页",disabled=not urls.strip()):
         pages=[]
@@ -77,7 +78,10 @@ def preferences():
     values={}
     for col,k,options in [(a,"回复长度",["简短直接","适中","详细分步"]),(b,"沟通语气",["专业正式","自然亲切","温柔可爱"]),
                           (a,"推荐策略",["仅按需推荐","主动推荐合适选项","不主动推荐"]),(b,"追问策略",["缺少必要信息才追问","先追问再建议","给出条件式建议并追问"])]:
-        values[k]=col.selectbox(k,options,index=None,placeholder="请选择")
+        choice=col.selectbox(k,[*options,"其他"],index=None,placeholder="请选择")
+        if choice=="其他":
+            choice=col.text_input("自定义"+k,placeholder="请填写"+k+"要求",max_chars=200).strip()
+        values[k]=choice
     extra=st.text_area("自定义要求（选填）",max_chars=800)
     if not all(values.values()):
         return None
@@ -231,29 +235,7 @@ def create():
 
 
 def run(name,go):
-    reuse=st.radio("数据集来源",["新建黄金评测集","复用已发布版本"],horizontal=True)
-    if reuse.startswith("复用"):
-        versions=state.setdefault("published",{})
-        for plan_id in state.get("own_plans",[]):
-            saved=ROOT/"data/merchants"/plan_id/"draft.json"
-            if saved.exists():
-                prior=json.loads(saved.read_text("utf8")).get("snapshot")
-                if prior:
-                    versions[prior["version"]]=prior
-        file=st.file_uploader("导入已发布的黄金评测集快照",type=["json"])
-        if file:
-            if file.size>5_000_000:
-                raise ValueError("快照过大。")
-            obj=json.loads(file.getvalue())
-            validate(obj)
-            versions[obj["version"]]=obj
-        if not versions:
-            st.info("请导入此前下载的快照。")
-            return
-        version=st.selectbox("黄金评测集版本",list(versions),format_func=lambda v:v[:12])
-        snapshot=versions[version]
-    else:
-        snapshot=create()
+    snapshot=create()
     if not snapshot:
         return
     items=validate(snapshot)
@@ -262,7 +244,6 @@ def run(name,go):
     prefs=body["preferences"]
     st.success(f"黄金评测集 · {version[:12]} · {len(items)} 题")
     st.download_button("下载版本快照（含完整知识库，请妥善保管）",dump(snapshot).encode(),f"golden-{version[:12]}.json")
-    st.caption("云端会话结束后可导入快照复用，无需重新出题。")
     with st.expander("核对版本与内容"):
         st.text(prefs)
         st.text(knowledge(body["sources"]))

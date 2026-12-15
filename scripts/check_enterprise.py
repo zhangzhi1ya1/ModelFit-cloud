@@ -52,9 +52,18 @@ def run():
     with patch.object(e.LiteLLMProvider,"generate",side_effect=AssertionError("network disabled")):
         app=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
         assert not app.exception and len(app.text_area)>=2
-        app.session_state["published"]={snapshot["version"]:snapshot}
-        app.radio[0].set_value("复用已发布版本").run()
-        assert not app.exception and app.multiselect
+        assert not app.radio and any("任选一种" in c.value for c in app.caption)
+        app.text_area[1].set_value(docs[0]["text"]).run()
+        assert len(app.selectbox)==4
+        for field in app.selectbox:
+            field.select("其他")
+        app.run()
+        custom=[f for f in app.text_input if f.label.startswith("自定义")]
+        assert len(custom)==4 and not any("配额" in s.value for s in app.subheader)
+        for field in custom:
+            field.set_value("测试要求")
+        app.run()
+        assert not app.exception and any("配额" in s.value for s in app.subheader)
         app.sidebar.button[2].click().run()
         next(b for b in app.button if b.label=="查看报告").click().run()
         assert not app.exception and len(app.tabs)==5
