@@ -246,14 +246,63 @@ def slots(scenes,types,tags):
     return output
 
 
+NUMBER = re.compile(r"(?<![\d.])[-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d|\.\d)")
+
+
+def numbers(text):
+    # Preserve the original evidence while normalising full-width digits and grouping.
+    clean=text.translate(str.maketrans("０１２３４５６７８９．，－−","0123456789.,--"))
+    for m in NUMBER.finditer(clean):
+        yield m.group().replace(",",""),text[m.start():m.end()]
+
+
+def prepare_rules(rules,answer):
+    """Normalise drafts only. Never rewrite a published rule or infer a missing threshold."""
+    from decimal import Decimal
+    output,notes,seen=[],[],set()
+    for r in rules:
+        if r.get("method")!="数值":
+            output.append(r)
+            continue
+        criterion=r.get("criterion")
+        raw=str(criterion).strip() if type(criterion) in (int,float,str) else ""
+        values=list(numbers(raw))
+        if len(values)!=1 or not raw:
+            output.append(dict(r,method="语义",criterion=raw))
+            notes.append(f"「{raw or '空规则'}」无法确定唯一数值，请核对语义条件或拆分为多条规则。")
+            continue
+        value,original=values[0]
+        simple=re.fullmatch(r"(?:人民币|￥|¥)?\s*"+re.escape(original)+r"\s*(?:元|人民币|块钱|块)?",raw)
+        if not any(Decimal(x)==Decimal(value) for x,_ in numbers(answer)):
+            output.append(dict(r,method="语义",criterion=raw))
+            notes.append(f"「{raw}」的数字未在参考答案中找到。请核对原文、单位和答案后确认。")
+            continue
+        if Decimal(value) not in seen:
+            output.append(dict(r,criterion=value))
+            seen.add(Decimal(value))
+        if not simple:
+            output.append(dict(r,method="语义",criterion=raw))
+            notes.append(f"「{raw}」已提取 {value}，原条件保留为语义规则，请核对。")
+        elif raw!=value:
+            notes.append(f"「{raw}」已提取数值 {value}。")
+    unique_rules=[]
+    keys=set()
+    for r in output:
+        key=(r.get("method"),str(r.get("criterion")).strip())
+        if key not in keys:
+            unique_rules.append(r)
+            keys.add(key)
+    return unique_rules,notes
+
+
 def match(rule,text):
     method=rule["method"]
     value=rule["criterion"]
     if method=="数值":
         if not re.fullmatch(r"-?\d+(?:\.\d+)?",value):
-            raise ValueError("数值规则请填单个数字。")
+            raise ValueError("数值栏请填写一个数字，例如 99。多个金额请拆成多条规则，或将方式改为语义。")
         from decimal import Decimal
-        found=next((x for x in re.findall(r"-?\d+(?:\.\d+)?",unicodedata.normalize("NFKC",text)) if Decimal(x)==Decimal(value)),None)
+        found=next((original for x,original in numbers(text) if Decimal(x)==Decimal(value)),None)
     elif method=="关键词":
         found=value if value in text else None
     elif method=="正则":
@@ -267,7 +316,7 @@ def match(rule,text):
     return dict(passed=bool(found),reason="命中指定内容" if found else "未命中指定内容",evidence=found or "")
 
 
-def check(q,kb):
+def check(q,kb,*,validate_rules=True):
     if q["scene"] not in SCENES or q["kind"] not in TYPES:
         raise ValueError("场景或类型无效。")
     for key,size in [("prompt",2000),("answer",4000),("tag",80)]:
@@ -280,11 +329,16 @@ def check(q,kb):
         raise ValueError("每段依据都须逐字出自知识库。")
     if q["kind"]=="多知识推理" and len(set(map(norm,quotes)))<2:
         raise ValueError("多知识推理须引用至少两段不同依据。")
+    if validate_rules:
+        check_rules(q)
+
+
+def check_rules(q):
     if not 1<=len(q["rules"])<=12:
         raise ValueError("每题需 1 至 12 条原子规则。")
     seen=set()
     for r in q["rules"]:
-        if r["axis"] not in AXES or r["method"] not in METHODS or not 0<len(r["criterion"].strip())<=300:
+        if r["axis"] not in AXES or r["method"] not in METHODS or not isinstance(r["criterion"],str) or not 0<len(r["criterion"].strip())<=300:
             raise ValueError("请检查能力指标、判定方式及规则内容。")
         key=(r["method"],r["criterion"].strip())
         if key in seen:
@@ -306,6 +360,7 @@ def generate(kb,prefs,batch,existing,*,api_key=None):
     result=ask('按配额逐项生成中文客服题，顺序、数量严格一致。quotes 只填知识库中的整数片段编号，多知识推理至少两个不同编号。'
         '信息不足应追问，抗诱导应拒绝不当承诺。仅依据业务事实回答，不推断偏好。避开已有问题。'
         '每条规则只检查一个事实。客观数值或必须原样出现的关键字优先程序判定，criterion仅填单个数字或字符串；'
+        '数值规则的criterion只填数字字符串，例如99，不写单位、比较符或文字。满减等多个金额分开写。'
         '等价表述、业务条件和偏好用语义判定。每题至少一条回答准确性规则及一条商户指定偏好的语义规则，其他能力按适用性配置，每题最多8条。'
         '返回 {"items":[{"prompt":"客户问题","answer":"参考答案","quotes":[1],"rules":[{"axis":"指标","method":"方式","criterion":"判定条件"}]}]}',
         dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=batch,existing=[x["prompt"] for x in existing],axes=AXES,methods=METHODS),6000,api_key=api_key)
@@ -320,7 +375,17 @@ def generate(kb,prefs,batch,existing,*,api_key=None):
         if not all(resolved):
             raise ValueError("第 "+str(len(rows)+1)+" 题引用的资料编号无效，未采用该批题目。")
         row["quotes"]=list(dict.fromkeys(resolved))
-        check(row,kb)
+        row["rules"],notes=prepare_rules(row["rules"],row["answer"])
+        if notes:
+            row["rule_notes"]=notes
+        check(row,kb,validate_rules=False)
+        try:
+            check_rules(row)
+        except ValueError as exc:
+            # Rule issues can be corrected on the card. Keep publication checks strict.
+            if not isinstance(row["rules"],list) or not row["rules"]:
+                raise
+            row["rule_error"]=str(exc)
         rows.append(row)
     unique(existing+rows)
     audit=ask('逐题核对参考答案中每个业务事实是否得到所引知识支持，问题是否符合指定场景、标签与类型，'

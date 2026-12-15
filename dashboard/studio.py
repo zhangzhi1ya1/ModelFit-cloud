@@ -11,7 +11,7 @@ from access_key import key_ready, current_key
 from llmdrift.config import load_models
 from llmdrift.cost_estimate import estimate_cost
 from llmdrift.enterprise import (AXES, TYPES, METHODS, GEN, JUDGE, ROOT, VERSION, LIMIT,
-    budget, check, classify, digest, dump, generate, knowledge, price, recommend, slots, unique, validate, passages, norm)
+    budget, check, classify, digest, dump, generate, knowledge, price, recommend, slots, unique, validate, passages, norm, prepare_rules)
 from llmdrift.merchant import fetch_page, save_draft
 from llmdrift.uploads import SCENES
 from presentation import model_name
@@ -140,15 +140,24 @@ def review(pool,kb,prefs,key,fee):
         edited["answer"]=st.text_area("参考答案",q["answer"],key="a"+token)
         edited["quotes"]=st.text_area("知识依据（每行一段原文）","\n".join(q["quotes"]),key="q"+token).splitlines()
         st.markdown("**原子评分规则**")
-        df=st.data_editor(pd.DataFrame(q["rules"])[["axis","method","criterion"]],hide_index=True,num_rows="dynamic",
+        for note in q.get("rule_notes",[]):
+            st.caption(note)
+        if q.get("rule_error"):
+            st.warning("生成时待修正 · "+q["rule_error"])
+        df=st.data_editor(pd.DataFrame(q["rules"]).reindex(columns=["axis","method","criterion"]),hide_index=True,num_rows="dynamic",
             column_config={"axis":st.column_config.SelectboxColumn("能力指标",options=AXES,required=True),
             "method":st.column_config.SelectboxColumn("方式",options=METHODS,required=True),
             "criterion":st.column_config.TextColumn("通过条件或匹配值",required=True,width="large")},key="r"+token)
-        edited["rules"]=df.to_dict("records")
+        edited["rules"],changes=prepare_rules(df.fillna("").to_dict("records"),edited["answer"])
+        for note in changes:
+            st.info(note)
+        if changes:
+            st.dataframe(edited["rules"],hide_index=True,column_config={"axis":"能力指标","method":"方式","criterion":"保存后的规则"})
+        edited.pop("rule_error",None)
         if edited!=q and q.get("approved"):
             q["approved"]=False
             st.warning("内容已有变化，请重新确认。")
-        ok=st.checkbox("已核对问题、参考答案、依据及每条评分规则",key="ok"+token)
+        ok=st.checkbox("已核对问题、参考答案、依据及每条评分规则",key="ok"+token+digest(edited))
         a,b,c=st.columns(3)
         if a.button("确认本题",disabled=not ok,key="accept"+token,type="primary"):
             check(edited,kb)

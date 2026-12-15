@@ -63,6 +63,17 @@ def run():
            rules=[dict(axis=e.AXES[0],method="数值",criterion="99"),dict(axis=e.AXES[-1],method="语义",criterion="简洁")])
     assert not e.match(q["rules"][0],"199元")["passed"]
     assert e.match(q["rules"][0],"99.00元")["passed"]
+    numeric=q["rules"][0]
+    for raw,expected in [(99,"99"),("99元","99"),("￥９９．５０","99.50"),("1,299元","1299")]:
+        rules,_=e.prepare_rules([dict(numeric,criterion=raw)],"99元、99.50元或1,299元")
+        assert rules==[dict(numeric,criterion=expected)]
+    rules,_=e.prepare_rules([numeric,dict(numeric,criterion="实付满99元包邮")],q["answer"])
+    assert [r["method"] for r in rules]==["数值","语义"]
+    assert rules[1]["criterion"]=="实付满99元包邮"
+    assert not e.match(numeric,"1,099元")["passed"]
+    for raw in ["满199减20","七天内","199元","3-5天"]:
+        rules,notes=e.prepare_rules([dict(numeric,criterion=raw)],q["answer"])
+        assert notes and rules==[dict(numeric,method="语义",criterion=raw)]
     ensure_rejected(lambda:e.budget("字"*40000))
     ensure_rejected(lambda:e.unique([q,q]))
     ensure_rejected(lambda:e.check(dict(q,quotes=["不支持退款"]),kb))
@@ -79,6 +90,12 @@ def run():
     assert e.abilities([]).empty
     with patch.object(e,"ask",side_effect=[{"items":[q]},{"reviews":[dict(ok=True,reason="单元检查")]}]):
         assert e.generate(kb,"简洁",spec,[])[0]["audit"]["ok"]
+    batch=[dict(q,rules=[dict(numeric,criterion="99元"),q["rules"][1]]),
+           dict(q,prompt="买两件可以参加满减吗？",rules=[dict(numeric,criterion="满199减20"),q["rules"][1]])]
+    with patch.object(e,"ask",side_effect=[{"items":batch},{"reviews":[dict(ok=True,reason="测试")]*2}]):
+        candidates=e.generate(kb,"简洁",spec*2,[])
+        assert len(candidates)==2 and candidates[0]["rules"][0]["criterion"]=="99"
+        assert candidates[1]["rule_notes"] and not candidates[1].get("approved")
     with patch.object(e,"ask",return_value={"results":{"1":dict(passed=True,reason="单元检查",evidence="99元")}}):
         details=e.grade(kb,"简洁",q,"199元")
         assert not details[0]["passed"] and details[1]["passed"]

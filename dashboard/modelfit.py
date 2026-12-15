@@ -11,7 +11,7 @@ data = entry.parents[1] / "data"
 sample = data / "public_sample.db"
 with FileLock(str(sample) + ".lock"):
     enterprise = sys.modules.get("llmdrift.enterprise")
-    if enterprise and not hasattr(enterprise, "passages"):
+    if enterprise and not hasattr(enterprise, "prepare_rules"):
         sys.modules.pop("llmdrift.enterprise", None)
         sys.modules.pop("studio", None)
     # Cloud may keep the imported form after a dashboard-only update.
