@@ -23,6 +23,18 @@ state=st.session_state
 def paid(label,cost,key):
     st.caption(f"预计费用约 {cost:.3f} 元，按配置列价及预留输出估算，实际以服务商账单为准。")
     ready=key_ready()
+    if ready and label=="提取二级标签":
+        if st.button("检查模型访问（仅查询模型列表）"):
+            from llmdrift.enterprise import check_access
+            try:
+                with st.spinner("正在查询硅基流动模型列表"):
+                    missing=check_access(current_key())
+                if missing:
+                    st.warning("列表中未找到以下模型，请核对可用性："+ "、".join(missing))
+                else:
+                    st.success("模型列表可访问，已找到出题与裁判模型。未检查余额或实际推理权限。")
+            except ValueError as exc:
+                st.error(str(exc))
     ok=st.checkbox("同意将本次资料发送至硅基流动并承担调用费用",key="pay"+key)
     return st.button(label,key="call"+key,type="primary",disabled=not ready or not ok) and ok and ready
 

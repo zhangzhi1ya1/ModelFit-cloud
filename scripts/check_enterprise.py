@@ -22,6 +22,28 @@ def ensure_rejected(fn):
 
 
 def run():
+    from llmdrift.providers.base import ProviderTimeout,ProviderUnavailable
+    assert e.parse_object("```JSON\n{}\n```")=={}
+    ensure_rejected(lambda:e.parse_object('{"tags":['))
+    assert "超时" in e.describe_failure(ProviderTimeout())
+    assert "余额" in e.describe_failure(ProviderUnavailable("balance is insufficient"))
+    with patch("http.client.HTTPSConnection") as connection:
+        reply=connection.return_value.getresponse.return_value
+        for status,expected in [(401,"认证"),(402,"余额"),(403,"权限"),(429,"限流"),(503,"不可用")]:
+            reply.status=status
+            try:
+                e.check_access("offline-test")
+            except ValueError as exc:
+                assert expected in str(exc) and "offline-test" not in str(exc)
+            else:
+                raise AssertionError()
+        reply.status=200
+        reply.read.return_value=e.dump({"data":[{"id":m.model.removeprefix("openai/")} for m in (e.GEN,e.JUDGE)]}).encode()
+        assert not e.check_access("offline-test")
+    with patch("litellm.completion") as call:
+        call.return_value={"choices":[{"message":{"content":'{"tags":[]}'}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}
+        assert e.ask("check",{},12,api_key="offline-test")=={"tags":[]}
+        assert call.call_count==1 and not call.call_args.kwargs.get("stream")
     docs=[dict(source="测试",text="实付满99元包邮。限大陆。")]
     kb=e.knowledge(docs)
     tags=[dict(scene="物流配送",tag="运费",quotes=["实付满99元包邮"])]
