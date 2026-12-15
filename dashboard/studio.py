@@ -76,11 +76,11 @@ def preferences():
     st.subheader("03　客服偏好")
     a,b=st.columns(2)
     values={}
-    for col,k,options in [(a,"回复长度",["简短直接","适中","详细分步"]),(b,"沟通语气",["专业正式","自然亲切","温柔可爱"]),
+    for col,k,options in [(a,"回复长度",["简短直接","适中","详细分步"]),(b,"沟通语气",["专业正式","自然亲切","温柔可爱","其他"]),
                           (a,"推荐策略",["仅按需推荐","主动推荐合适选项","不主动推荐"]),(b,"追问策略",["缺少必要信息才追问","先追问再建议","给出条件式建议并追问"])]:
-        choice=col.selectbox(k,[*options,"其他"],index=None,placeholder="请选择")
+        choice=col.selectbox(k,options,index=None,placeholder="请选择")
         if choice=="其他":
-            choice=col.text_input("自定义"+k,placeholder="请填写"+k+"要求",max_chars=200).strip()
+            choice=col.text_input("自定义沟通语气",placeholder="请手动填写，例如：耐心、克制，避免使用网络流行语",max_chars=200).strip()
         values[k]=choice
     extra=st.text_area("自定义要求（选填）",max_chars=800)
     if not all(values.values()):

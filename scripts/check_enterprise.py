@@ -56,10 +56,12 @@ def run():
         app.text_area[1].set_value(docs[0]["text"]).run()
         assert len(app.selectbox)==4
         for field in app.selectbox:
-            field.select("其他")
+            tone=field.label=="沟通语气"
+            assert ("其他" in field.options)==tone
+            field.select("其他" if tone else field.options[0])
         app.run()
         custom=[f for f in app.text_input if f.label.startswith("自定义")]
-        assert len(custom)==4 and not any("配额" in s.value for s in app.subheader)
+        assert len(custom)==1 and custom[0].label=="自定义沟通语气" and not any("配额" in s.value for s in app.subheader)
         for field in custom:
             field.set_value("测试要求")
         app.run()
