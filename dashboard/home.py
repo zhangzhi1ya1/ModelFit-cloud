@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/"src"),str(ROOT/"dashboard")]
 from llmdrift.merchant import save_draft
 from llmdrift.config import load_models
-from llmdrift.text_service import compose, INDUSTRIES, source_group, ENTERPRISE_SCHEME
+from llmdrift.text_service import compose, source_group, ENTERPRISE_SCHEME
 from llmdrift.cost_estimate import estimate_cost
 from llmdrift.uploads import parse_upload, build_items, template, SCENES, FIELDS, EXAMPLE
 from selection import DEFAULT, get_data
@@ -224,13 +224,9 @@ if route=="runs":
 
 st.title("新建文本客服评测")
 st.subheader("01　项目命名")
-left,right=st.columns([2,1])
-name=left.text_input("项目名称",value="文本客服选型",max_chars=80)
-industry=right.selectbox("所属行业",list(INDUSTRIES))
+name=st.text_input("项目名称",value="文本客服选型",max_chars=80)
+industry="未指定"  # Keep the saved plan compatible with existing readers.
 st.subheader("02　上传企业知识库与评测集")
-with st.expander("查看历史填写案例（不参与正式评测）"):
-    st.download_button("甜虾派知识库",(ROOT/"datasets/knowledge.md").read_bytes(),"案例知识库.md")
-    st.download_button("历史行业评测案例",(ROOT/"datasets/industry_benchmarks.jsonl").read_bytes(),"案例.jsonl")
 kb=st.file_uploader("企业知识库（必填，UTF-8 TXT/MD）",type=["txt","md"],key="knowledge")
 if not kb:
     st.stop()
