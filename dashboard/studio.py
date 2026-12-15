@@ -17,6 +17,7 @@ from llmdrift.merchant import fetch_page, save_draft
 from llmdrift.uploads import SCENES
 from presentation import model_name
 
+SOURCE_MTIME = Path(__file__).stat().st_mtime_ns
 state=st.session_state
 
 

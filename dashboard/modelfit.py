@@ -10,6 +10,10 @@ entry = Path(__file__).resolve()
 data = entry.parents[1] / "data"
 sample = data / "public_sample.db"
 with FileLock(str(sample) + ".lock"):
+    # Cloud may keep the imported form after a dashboard-only update.
+    studio = sys.modules.get("studio")
+    if studio and getattr(studio, "SOURCE_MTIME", None) != entry.with_name("studio.py").stat().st_mtime_ns:
+        sys.modules.pop("studio", None)
     # Cloud can rerun the entry script while the previous dataset classes and
     # importers remain in memory. Refresh them together only on a v1 upgrade.
     service = sys.modules.get("llmdrift.text_service")
