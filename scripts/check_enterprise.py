@@ -98,6 +98,10 @@ def run():
         assert candidates[1]["rule_notes"] and not candidates[1].get("approved")
     multi=dict(spec[0],kind="多知识推理")
     valid=dict(q,quotes=[1,2])
+    plan=e.slots(e.recommend(tags,30),dict(zip(e.TYPES,[10,7,5,4,4])),tags)
+    kept=[row for idx,row in enumerate(plan) if idx not in (1,11,19)]
+    assert sorted(map(e.dump,e.missing_slots(plan,kept)))==sorted(e.dump(plan[i]) for i in (1,11,19))
+    assert e.axis_coverage([q])==dict(zip(e.AXES,[1,0,0,0,1]))
     with patch.object(e,"ask",side_effect=[{"items":[dict(q,quotes=[1,1]),dict(valid,prompt="上海实付99元可以包邮吗？")]},
         {"reviews":[dict(ok=True,reason="测试")]}]) as calls:
         pair=e.generate(kb,"简洁",[multi,multi],[],manual=False)
@@ -148,7 +152,13 @@ def run():
         assert not app.exception and len(app.tabs)==5
         import studio
         import tempfile
-        with tempfile.TemporaryDirectory() as folder,patch.object(studio,"ARCHIVE",Path(folder)),patch.object(studio,"paid",side_effect=lambda label,*args: "重新" not in label),patch.object(studio,"classify",return_value=tags),patch.object(studio,"generate",side_effect=[[pair[0],pair[1],dict(pair[1],prompt="北京能满99元包邮吗？")]]) as gen_ui:
+        def fake_paid(label,*args):
+            if label.startswith("补充生成"):
+                return studio.st.button(label)
+            return "重新" not in label
+        extra_rule=dict(axis=e.AXES[2],method="语义",criterion="不虚构包邮地区")
+        extra_item=dict(pair[1],prompt="南京订单实付99元能包邮吗？")
+        with tempfile.TemporaryDirectory() as folder,patch.object(studio,"ARCHIVE",Path(folder)),patch.object(studio,"paid",side_effect=fake_paid),patch.object(studio,"classify",return_value=tags),patch.object(studio,"generate",side_effect=[[pair[0],dict(pair[1],rules=pair[1]["rules"]+[extra_rule]),dict(pair[1],prompt="北京能满99元包邮吗？")],[extra_item]]) as gen_ui:
             app=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
             app.text_area[1].set_value(docs[0]["text"]).run()
             for widget in app.selectbox:
@@ -167,20 +177,29 @@ def run():
                 click("确认本题")
                 assert app.error and "两段" in app.error[0].value
                 click("删除本题")
+                chooser=next(x for x in app.multiselect if x.label=="选择要删除的规则")
+                chooser.set_value([1]).run()
+                click("删除选中行")
+                assert len(app.session_state["pool"]["items"][0]["rules"])==2
                 click("确认本题")
                 assert next(x for x in app.selectbox if x.label=="审核题目").value==1
                 assert next(b for b in app.button if b.label=="发布黄金评测集").disabled
+                click("确认本题")
+                click("补充生成 1 题")
+                assert gen_ui.call_count==2 and gen_ui.call_args.args[2]==[multi]
+                assert [x["approved"] for x in app.session_state["pool"]["items"]]==[True,True,False]
+                assert next(x for x in app.selectbox if x.label=="审核题目").value==2
                 click("确认本题")
                 click("发布黄金评测集")
                 assert any(b.label=="前往执行评测" for b in app.button)
                 assert list(archive.glob("initial-*.json")) and list(archive.glob("golden-*.json"))
                 saved=e.json.loads(next(archive.glob("golden-*.json")).read_text("utf8"))
-                assert len(e.validate(saved))==2
+                assert len(e.validate(saved))==3
                 row=saved["body"]["items"][0]
                 assert row["quotes"]==pair[1]["quotes"] and row["rules"][-1]==e.PREFERENCE_RULE
                 assert row["approved"] and saved["body"]["release_mode"]=="manual"
                 next(b for b in app.button if b.label=="继续上次生成的评测集").click().run()
-                assert app.multiselect and gen_ui.call_count==1
+                assert app.multiselect and gen_ui.call_count==2
                 with patch.object(studio,"save_draft",return_value=Path(folder)) as save:
                     next(b for b in app.button if b.label=="前往执行评测").click().run()
                     assert save.call_count==1 and save.call_args.args[0]["snapshot"]==saved
@@ -188,7 +207,7 @@ def run():
                 fresh=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
                 next(x for x in fresh.text_input if x.label=="恢复码").set_value(code)
                 next(x for x in fresh.button if x.label=="恢复评测集").click().run()
-                assert not fresh.exception and fresh.multiselect and gen_ui.call_count==1
+                assert not fresh.exception and fresh.multiselect and gen_ui.call_count==2
                 old=dict(saved["body"],release_mode="automatic",items=[dict(row,approved=False,audit={"status":"automatic"})])
                 old.pop("review_started",None)
                 old.pop("initial_version",None)
@@ -196,7 +215,7 @@ def run():
                 studio.store_version("a"*32,"golden",old)
                 next(x for x in fresh.text_input if x.label=="恢复码").set_value("a"*32)
                 next(x for x in fresh.button if x.label=="恢复评测集").click().run()
-                assert not fresh.exception and gen_ui.call_count==1
+                assert not fresh.exception and gen_ui.call_count==2
                 assert next(b for b in fresh.button if b.label=="发布黄金评测集").disabled
     ui=AppTest.from_string("""
 from ability_report import comparison,select

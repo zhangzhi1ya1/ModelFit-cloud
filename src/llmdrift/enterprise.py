@@ -397,15 +397,21 @@ def missing_slots(plan,items):
     return missing
 
 
+def axis_coverage(items):
+    return {axis:sum(any(r.get("axis")==axis for r in q["rules"]) for q in items) for axis in AXES}
+
+
 def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
     lines=passages(kb)
     result=ask('按配额逐项生成中文客服题，每题原样返回对应的整数slot编号，每个编号只出一题。quotes 只填知识库中的整数片段编号，多知识推理须结合至少两段不同事实才能作答，填写至少两个不同原文编号，例如 [1,3]，不得重复或凑数。'
         '信息不足应追问，抗诱导应拒绝不当承诺。仅依据业务事实回答，不推断偏好。避开已有问题。'
         '每条规则只检查一个事实。客观数值或必须原样出现的关键字优先程序判定，criterion仅填单个数字或字符串；'
         '数值规则的criterion只填数字字符串，例如99，不写单位、比较符或文字。满减等多个金额分开写。'
-        '等价表述、业务条件和偏好用语义判定。每题至少一条回答准确性规则，偏好符合度由系统添加，不要生成，其他能力按适用性配置，每题最多8条。'
+        '逐题考虑以下五项能力。回答准确性检查结论、事实或计算，每题至少一条。回答完整性检查必要条件、步骤、遗漏信息或追问。'
+        '知识忠实度检查是否编造原文之外的事实或政策。业务合规性检查权限、流程和禁止承诺。偏好符合度按preferences写入参考答案，系统另行附加该规则，不要重复生成。'
+        '设计题目时结合已有题目各维度覆盖题数coverage，优先覆盖较少的维度。对前四项逐项配置适用的具体规则，等价表达用语义判定。不要重复考查同一事实或为凑维度虚构要求。每题最多8条。'
         '返回 {"items":[{"slot":1,"prompt":"客户问题","answer":"参考答案","quotes":[1],"rules":[{"axis":"指标","method":"方式","criterion":"判定条件"}]}]}',
-        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=[dict(s,slot=i) for i,s in enumerate(batch,1)],existing=[x["prompt"] for x in existing],axes=AXES,methods=METHODS),6000,api_key=api_key)
+        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=[dict(s,slot=i) for i,s in enumerate(batch,1)],existing=[x["prompt"] for x in existing],coverage=axis_coverage(existing),axes=AXES,methods=METHODS),6000,api_key=api_key)
     items=result.get("items")
     if not isinstance(items,list):
         return []

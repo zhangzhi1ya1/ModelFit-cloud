@@ -12,7 +12,7 @@ from access_key import key_ready, current_key
 
 from llmdrift.config import load_models
 from llmdrift.cost_estimate import estimate_cost
-from llmdrift.enterprise import (review_row,check_review_format,METHODS,evidence_options,missing_slots, AXES, TYPES, GEN, JUDGE, ROOT, VERSION, LIMIT,
+from llmdrift.enterprise import (axis_coverage,review_row,check_review_format,METHODS,evidence_options,missing_slots, AXES, TYPES, GEN, JUDGE, ROOT, VERSION, LIMIT,
     budget, classify, digest, dump, generate, knowledge, price, recommend, slots, validate, passages, norm)
 from llmdrift.merchant import fetch_page, save_draft
 from llmdrift.uploads import SCENES
@@ -180,6 +180,29 @@ def recover():
         return finish(snap["body"],state["restore_code"])
 
 
+def supplement(pool,code,kb):
+    items=pool["items"]
+    missing=missing_slots(pool["slots"],items)
+    if not missing:
+        return
+    st.markdown(f"**补充题目 · 当前 {len(items)} 题，目标 {len(pool['slots'])} 题**")
+    st.caption("待补题型 · "+"、".join(f"{kind} {n} 题" for kind,n in Counter(s["kind"] for s in missing).items()))
+    fee=price(GEN,budget(kb)+3500,6000)*math.ceil(len(missing)/5)
+    if paid(f"补充生成 {len(missing)} 题",fee,"fill"+digest([code,items])):
+        start=len(items)
+        avoid=[{"prompt":p,"rules":[]} for p in state.get("excluded"+digest(code),[])]
+        for pos in range(0,len(missing),5):
+            rows=generate(kb,pool["preferences"],missing[pos:pos+5],items+avoid,api_key=current_key())
+            items.extend(review_row(q) for q in rows)
+            pool["generated"]=len(items)
+            store_version(code,"progress",pool)
+        if len(items)==start:
+            st.warning("本次未返回可加入的新题，已有题目和审核进度已保留。")
+            return
+        state["next"+digest(code)]=start
+        st.rerun()
+
+
 def review(pool,code,kb):
     items=pool["items"]
     key=digest(code)
@@ -189,10 +212,11 @@ def review(pool,code,kb):
     st.subheader("05　逐题人工审核")
     st.download_button("下载审核进度",dump(dict(body=pool,version=digest(pool))).encode(),"审核进度.json")
     if not items:
-        st.info("已删除全部题目。可恢复初始评测集。")
+        supplement(pool,code,kb)
         return
     count=sum(bool(q.get("approved")) for q in items)
     st.progress(count/len(items),text=f"已确认 {count} / {len(items)}")
+    st.caption("各能力覆盖题数 · "+"、".join(f"{k} {v}" for k,v in axis_coverage(items).items()))
     pick="pick"+key
     if "next"+key in state:
         state[pick]=min(state.pop("next"+key),len(items)-1)
@@ -223,6 +247,16 @@ def review(pool,code,kb):
             "method":st.column_config.SelectboxColumn("方式",options=METHODS,required=True),
             "criterion":st.column_config.TextColumn("通过条件或匹配值",required=True,width="large")},key="r"+token)
         edited["rules"]=df.fillna("").to_dict("records")+[q["rules"][-1]]
+        business=edited["rules"][:-1]
+        if business:
+            left,right=st.columns([4,1],vertical_alignment="bottom")
+            selected=left.multiselect("选择要删除的规则",range(len(business)),
+                format_func=lambda i:f"{i+1} · {business[i]['axis']} · {str(business[i]['criterion'])[:45]}",
+                key="remove-rules"+token+digest(business))
+            if right.button("删除选中行",disabled=not selected,key="drop"+token):
+                edited["rules"]=[r for i,r in enumerate(business) if i not in selected]+[q["rules"][-1]]
+                items[index]=dict(edited,approved=False)
+                persist(index)
         changed=edited!=q
         a,b,c=st.columns(3)
         if a.button("确认本题",key="accept"+token,type="primary"):
@@ -238,6 +272,7 @@ def review(pool,code,kb):
             items[index]=dict(edited,approved=False)
             persist(index)
         if c.button("删除本题",key="del"+token):
+            state.setdefault("excluded"+key,[]).append(items[index]["prompt"])
             items.pop(index)
             persist(index)
         with st.expander("重新生成本题"):
@@ -248,6 +283,10 @@ def review(pool,code,kb):
                     raise ValueError("未生成新题，原题已保留。")
                 items[index]=review_row(rows[0])
                 persist(index)
+    if changed and len(items)<len(pool["slots"]):
+        st.caption("请先保存或确认当前修改，再补充题目。")
+    else:
+        supplement(pool,code,kb)
     if st.button("发布黄金评测集",disabled=changed or count!=len(items),type="primary"):
         body=dict(pool,release_mode="manual",
                   retained_scenes=dict(Counter(x["scene"] for x in items)),
@@ -387,6 +426,14 @@ def run(name,go):
     prefs=body["preferences"]
     st.success(f"黄金评测集已保存 · {version[:12]} · {len(items)} 题")
     st.download_button("下载黄金评测集（含完整知识库）",dump(snapshot).encode(),f"golden-{version[:12]}.json")
+    if len(body["items"])<len(body["slots"]) and body.get("release_mode")=="manual":
+        if st.button("补充题目并创建新版本"):
+            working=json.loads(dump(body))
+            for field in ("retained_types","retained_scenes","release_mode"):
+                working.pop(field,None)
+            working["review_started"]=True
+            state.update(restored=dict(body=working,version=digest(working)),restore_code=secrets.token_hex(16))
+            st.rerun()
     with st.expander("核对版本与内容"):
         st.text(prefs)
         st.text(knowledge(body["sources"]))
