@@ -10,7 +10,7 @@ from access_key import key_ready, current_key
 
 from llmdrift.config import load_models
 from llmdrift.cost_estimate import estimate_cost
-from llmdrift.enterprise import (AXES, TYPES, METHODS, GEN, JUDGE, ROOT, VERSION, LIMIT,
+from llmdrift.enterprise import (evidence_issue,evidence_options,audit_candidates, manual_review, AXES, TYPES, METHODS, GEN, JUDGE, ROOT, VERSION, LIMIT,
     budget, check, classify, digest, dump, generate, knowledge, price, recommend, slots, unique, validate, passages, norm, prepare_rules)
 from llmdrift.merchant import fetch_page, save_draft
 from llmdrift.uploads import SCENES
@@ -108,11 +108,35 @@ def quotas(title,counts,key):
     return result
 
 
+def resolve_pending(pool,kb,key):
+    pending=[q for q in pool["items"] if q["audit"].get("status")=="pending"]
+    if not pending:
+        return False
+    st.warning("候选题核验暂停 · "+pending[0]["audit"]["reason"])
+    st.info(f"当前会话已保留 {len(pending)} 道待核验题。请勿刷新页面。仅重试核验不会重新出题。")
+    with st.expander("查看待核验题目"):
+        st.dataframe([{"问题":q["prompt"],"参考答案":q["answer"],"依据":" / ".join(q["quotes"])} for q in pending],hide_index=True)
+        st.download_button("下载待核验草稿",dump(pending).encode(),"待核验草稿.json")
+    others=[q for q in pool["items"] if q["audit"].get("status")!="pending"]
+    fee=price(JUDGE,budget(kb)+8000,2000)
+    retry_key="audit"+key+digest(pending)+str(pool.get("attempts",0))
+    if paid("仅重试核验",fee,retry_key):
+        pool["attempts"]=pool.get("attempts",0)+1
+        with st.spinner("正在核验已保存的候选题"):
+            audit_candidates(kb,pending,others,api_key=current_key())
+        st.rerun()
+    if st.button("本批转为人工审核（不调用模型）",key="manual"+key):
+        manual_review(pending)
+        st.rerun()
+    return True
+
+
 def review(pool,kb,prefs,key,fee):
     items=pool["items"]
     if not items:
         st.info("已删除全部题目，请重新生成。")
         if st.button("重新配置"):
+            state.pop("pool_key",None)
             del state["pool"]
             st.rerun()
         return
@@ -134,11 +158,24 @@ def review(pool,kb,prefs,key,fee):
             st.text(prefs)
             st.text(kb)
         audit=q["audit"]
-        (st.info if audit["ok"] else st.warning)("生成时核验 · "+audit["reason"])
+        if audit.get("status")=="manual":
+            st.warning("人工审核 · "+audit["reason"])
+        else:
+            (st.info if audit["ok"] else st.warning)("生成时核验 · "+audit["reason"])
         edited=q.copy()
         edited["prompt"]=st.text_area("用户问题",q["prompt"],key="p"+token)
         edited["answer"]=st.text_area("参考答案",q["answer"],key="a"+token)
-        edited["quotes"]=st.text_area("知识依据（每行一段原文）","\n".join(q["quotes"]),key="q"+token).splitlines()
+        if q["kind"]=="多知识推理":
+            options=evidence_options(kb)
+            edited["quotes"]=st.multiselect("知识依据（至少选择两段不同原文）",options,
+                default=[s for s in q["quotes"] if s in options],key="q"+token)
+            for n,quote in enumerate(edited["quotes"],1):
+                st.text(f"{n}. {quote}")
+        else:
+            edited["quotes"]=st.text_area("知识依据（每行一段原文）","\n".join(q["quotes"]),key="q"+token).splitlines()
+        issue=evidence_issue(edited,kb)
+        if issue:
+            st.warning(issue)
         st.markdown("**原子评分规则**")
         for note in q.get("rule_notes",[]):
             st.caption(note)
@@ -159,17 +196,17 @@ def review(pool,kb,prefs,key,fee):
             st.warning("内容已有变化，请重新确认。")
         ok=st.checkbox("已核对问题、参考答案、依据及每条评分规则",key="ok"+token+digest(edited))
         a,b,c=st.columns(3)
-        if a.button("确认本题",disabled=not ok,key="accept"+token,type="primary"):
+        if a.button("确认本题",disabled=not ok or bool(issue),key="accept"+token,type="primary"):
             check(edited,kb)
             if any(not any(text in d["text"] for d in pool["sources"]) for text in edited["quotes"]):
                 raise ValueError("依据须来自资料正文。")
             unique(items[:index]+[edited]+items[index+1:])
-            if not audit["ok"] and digest([edited[k] for k in ("answer","prompt","quotes")])==audit.get("original"):
+            if audit["ok"] is False and digest([edited[k] for k in ("answer","prompt","quotes")])==audit.get("original"):
                 raise ValueError("核验存在疑点，请修订题目、答案或知识依据，或重新生成。")
             items[index]=dict(edited,approved=True)
             st.rerun()
         if b.button("保存为待审核",key="save"+token):
-            check(edited,kb)
+            check(edited,kb,draft=True)
             items[index]=dict(edited,approved=False)
             st.rerun()
         if c.button("删除本题",key="del"+token):
@@ -236,6 +273,9 @@ def configure(docs,prefs):
         scenes=quotas("业务场景",recommend(tags),"scenes"+kid)
     with b:
         types=quotas("问题类型",dict(zip(TYPES,[10,7,5,4,4])),"types"+kid)
+    if types.get("多知识推理",0) and len(evidence_options(kb))<2:
+        st.warning("知识库不足两段不同原文。请补充独立业务事实，或将多知识推理设为 0 并把题数分配到其他类型。")
+        return None
     plan=slots(scenes,types,tags)
     config=dict(sources=docs,preferences=prefs,tags=tags,scenes=scenes,types=types,prompt_version=VERSION,
                 generator=GEN.model,judge=JUDGE.model,slots=plan)
@@ -248,17 +288,26 @@ def configure(docs,prefs):
         state.update(pool_key=key,pool=dict(config,items=[],generated=0))
         state.pop("released",None)
     pool=state["pool"]
-    fee=price(GEN,budget(kb)+3500,6000)+price(JUDGE,budget(kb)+8000,2000)
+    if resolve_pending(pool,kb,key):
+        return None
+    generation_fee=price(GEN,budget(kb)+3500,6000)
+    fee=generation_fee+price(JUDGE,budget(kb)+8000,2000)
     if pool["generated"]<len(plan):
         batches=math.ceil((len(plan)-pool["generated"])/5)
-        st.caption(f"已生成 {pool['generated']} / {len(plan)} 题 · 剩余 {batches} 批，每批出题和核验各 1 次。")
-        if paid("生成并核验候选题",fee*batches,"gen"+key+str(pool["generated"])):
+        st.caption(f"已生成 {pool['generated']} / {len(plan)} 题 · 剩余 {batches} 批")
+        manual=st.toggle("剩余候选题由我逐题核验，跳过自动核验",key="manual-rest"+key)
+        if manual:
+            st.caption("仅调用出题模型，正式评测仍使用原有裁判。")
+        if paid("仅生成候选题" if manual else "生成并核验候选题",
+                (generation_fee if manual else fee)*batches,"gen"+key+str(pool["generated"])+str(manual)):
             bar=st.progress(pool["generated"]/len(plan))
             while pool["generated"]<len(plan):
                 offset=pool["generated"]
-                pool["items"].extend(generate(kb,prefs,plan[offset:offset+5],pool["items"],api_key=current_key()))
+                pool["items"].extend(generate(kb,prefs,plan[offset:offset+5],pool["items"],api_key=current_key(),manual=manual))
                 pool["generated"]=len(pool["items"])
                 bar.progress(pool["generated"]/len(plan))
+                if any(q["audit"].get("status")=="pending" for q in pool["items"][offset:]):
+                    break
             st.rerun()
         return None
     if state.get("released",(None,))[0]==key:

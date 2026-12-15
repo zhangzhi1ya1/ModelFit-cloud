@@ -29,7 +29,7 @@ def run():
     assert "余额" in e.describe_failure(ProviderUnavailable("balance is insufficient"))
     with patch("http.client.HTTPSConnection") as connection:
         reply=connection.return_value.getresponse.return_value
-        for status,expected in [(401,"认证"),(402,"余额"),(403,"权限"),(429,"限流"),(503,"不可用")]:
+        for status,expected in [(401,"认证"),(402,"余额"),(403,"权限"),(429,"限流"),(503,"503")]:
             reply.status=status
             try:
                 e.check_access("offline-test")
@@ -96,6 +96,26 @@ def run():
         candidates=e.generate(kb,"简洁",spec*2,[])
         assert len(candidates)==2 and candidates[0]["rules"][0]["criterion"]=="99"
         assert candidates[1]["rule_notes"] and not candidates[1].get("approved")
+    multi=dict(spec[0],kind="多知识推理")
+    valid=dict(q,quotes=[1,2])
+    with patch.object(e,"ask",side_effect=[{"items":[dict(q,quotes=[1,1]),dict(valid,prompt="上海实付99元可以包邮吗？")]},
+        {"reviews":[dict(ok=True,reason="测试")]}]) as calls:
+        pair=e.generate(kb,"简洁",[multi,multi],[])
+        assert pair[0]["audit"]["status"]=="manual" and pair[1]["audit"]["ok"]
+        ensure_rejected(lambda:e.check(pair[0],kb))
+        e.check(pair[1],kb)
+        assert len(calls.call_args.args[1]["items"])==1
+    ensure_rejected(lambda:e.check(dict(pair[1],quotes=["实付满99元包邮。","99元包邮"]),kb))
+    assert len(e.evidence_options("满99元包邮。满 99 元包邮！"))==1
+    with patch.object(e,"ask",side_effect=[{"items":[valid]},ValueError("503")]) as calls:
+        waiting=e.generate(kb,"简洁",[multi],[])
+        assert calls.call_count==2 and waiting[0]["audit"]["status"]=="pending"
+    with patch.object(e,"ask",return_value={"reviews":[dict(ok=True,reason="测试")]}) as retry:
+        assert e.audit_candidates(kb,waiting,[])
+        assert retry.call_count==1 and retry.call_args.args[3]==e.JUDGE
+    with patch.object(e,"ask",return_value={"items":[valid]}) as manual:
+        assert e.generate(kb,"简洁",[multi],[],manual=True)[0]["audit"]["status"]=="manual"
+        assert manual.call_count==1
     with patch.object(e,"ask",return_value={"results":{"1":dict(passed=True,reason="单元检查",evidence="99元")}}):
         details=e.grade(kb,"简洁",q,"199元")
         assert not details[0]["passed"] and details[1]["passed"]
@@ -120,17 +140,22 @@ def run():
         next(b for b in app.button if b.label=="查看报告").click().run()
         assert not app.exception and len(app.tabs)==5
         import studio
-        with patch.object(studio,"paid",side_effect=lambda label,*args: "重新" not in label),patch.object(studio,"classify",return_value=tags),patch.object(studio,"generate",return_value=[dict(q,approved=False,audit=dict(ok=True,reason="检查"))]):
+        with patch.object(studio,"paid",side_effect=lambda label,*args: "重新" not in label),patch.object(studio,"classify",return_value=tags),patch.object(studio,"generate",return_value=[pair[0]]):
             app=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
             app.text_area[1].set_value(docs[0]["text"]).run()
             for widget in app.selectbox:
                 widget.select(widget.options[0])
-            with patch.object(studio,"slots",return_value=spec):
+            with patch.object(studio,"slots",return_value=[multi]):
                 app.run()
 
                 assert not app.exception and any(b.label=="确认本题" for b in app.button)
                 assert next(b for b in app.button if b.label=="发布黄金评测集").disabled
                 app.checkbox[0].check().run()
+                assert next(b for b in app.button if b.label=="确认本题").disabled
+                evidence=next(w for w in app.multiselect if w.label.startswith("知识依据"))
+                evidence.select("限大陆。").run()
+                app.checkbox[0].check().run()
+                assert not next(b for b in app.button if b.label=="确认本题").disabled
                 next(b for b in app.button if b.label=="确认本题").click().run()
                 next(b for b in app.button if b.label=="发布黄金评测集").click().run()
                 assert not app.exception and app.multiselect
