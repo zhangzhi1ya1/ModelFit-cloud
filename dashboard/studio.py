@@ -1,6 +1,8 @@
 """Enterprise workflow. Each paid action requires a separate button press."""
 import json
 import math
+import secrets
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -10,8 +12,8 @@ from access_key import key_ready, current_key
 
 from llmdrift.config import load_models
 from llmdrift.cost_estimate import estimate_cost
-from llmdrift.enterprise import (evidence_issue,evidence_options,missing_slots, manual_review, AXES, TYPES, METHODS, GEN, JUDGE, ROOT, VERSION, LIMIT,
-    budget, check, classify, digest, dump, generate, knowledge, price, recommend, slots, unique, validate, passages, norm, prepare_rules)
+from llmdrift.enterprise import (eligible_rows,evidence_options,missing_slots, AXES, TYPES, GEN, JUDGE, ROOT, VERSION, LIMIT,
+    budget, classify, digest, dump, generate, knowledge, price, recommend, slots, validate, passages, norm)
 from llmdrift.merchant import fetch_page, save_draft
 from llmdrift.uploads import SCENES
 from presentation import model_name
@@ -108,105 +110,119 @@ def quotas(title,counts,key):
     return result
 
 
-def review(pool,kb,prefs,key,fee):
-    items=pool["items"]
-    if not items:
-        st.info("已删除全部题目，请重新生成。")
-        if st.button("重新配置"):
-            state.pop("pool_key",None)
-            del state["pool"]
-            st.rerun()
-        return
-    count=sum(bool(q.get("approved")) for q in items)
-    st.subheader("05　逐题审核")
-    if len(items)<pool["generated"]:
-        st.caption(f"原配额 {pool['generated']} 题，已删除 {pool['generated']-len(items)} 题。发布时只保留已确认的题目。")
-    st.progress(count/len(items),text=f"已确认 {count} / {len(items)}")
-    with st.expander("查看保留题目的分布"):
-        st.table(pd.crosstab(pd.Series([q["scene"] for q in items],name="场景"),pd.Series([q["kind"] for q in items],name="类型")))
-    index=st.selectbox("审核题目",range(len(items)),format_func=lambda i:
-        f"{i+1} · {'已确认' if items[i].get('approved') else '待审核'} · {items[i]['prompt'][:50]}",key="pick"+key)
-    q=items[index]
-    token=key+str(index)+digest({k:v for k,v in q.items() if k!="approved"})
-    with st.container(border=True):
-        st.write(" · ".join(q[k] for k in ("scene","tag","kind")))
-        st.caption("切换题目前请先保存或确认。")
-        with st.expander("核对商户偏好与原始资料"):
-            st.text(prefs)
-            st.text(kb)
-        audit=q["audit"]
-        if audit.get("status")=="manual":
-            if audit["reason"]:
-                st.warning(audit["reason"])
-        else:
-            (st.info if audit["ok"] else st.warning)("生成时核验 · "+audit["reason"])
-        edited=q.copy()
-        edited["prompt"]=st.text_area("用户问题",q["prompt"],key="p"+token)
-        edited["answer"]=st.text_area("参考答案",q["answer"],key="a"+token)
-        if q["kind"]=="多知识推理":
-            options=evidence_options(kb)
-            edited["quotes"]=st.multiselect("知识依据（至少选择两段不同原文）",options,
-                default=[s for s in q["quotes"] if s in options],key="q"+token)
-            for n,quote in enumerate(edited["quotes"],1):
-                st.text(f"{n}. {quote}")
-        else:
-            edited["quotes"]=st.text_area("知识依据（每行一段原文）","\n".join(q["quotes"]),key="q"+token).splitlines()
-        issue=evidence_issue(edited,kb)
-        if issue:
-            st.warning(issue)
-        st.markdown("**原子评分规则**")
-        for note in q.get("rule_notes",[]):
-            st.caption(note)
-        if q.get("rule_error"):
-            st.warning("生成时待修正 · "+q["rule_error"])
-        df=st.data_editor(pd.DataFrame(q["rules"]).reindex(columns=["axis","method","criterion"]),hide_index=True,num_rows="dynamic",
-            column_config={"axis":st.column_config.SelectboxColumn("能力指标",options=AXES,required=True),
-            "method":st.column_config.SelectboxColumn("方式",options=METHODS,required=True),
-            "criterion":st.column_config.TextColumn("通过条件或匹配值",required=True,width="large")},key="r"+token)
-        edited["rules"],changes=prepare_rules(df.fillna("").to_dict("records"),edited["answer"])
-        for note in changes:
-            st.info(note)
-        if changes:
-            st.dataframe(edited["rules"],hide_index=True,column_config={"axis":"能力指标","method":"方式","criterion":"保存后的规则"})
-        edited.pop("rule_error",None)
-        if edited!=q and q.get("approved"):
-            q["approved"]=False
-            st.warning("内容已有变化，请重新确认。")
-        ok=st.checkbox("已核对问题、参考答案、依据及每条评分规则",key="ok"+token+digest(edited))
-        a,b,c=st.columns(3)
-        if a.button("确认本题",disabled=not ok or bool(issue),key="accept"+token,type="primary"):
-            check(edited,kb)
-            if any(not any(text in d["text"] for d in pool["sources"]) for text in edited["quotes"]):
-                raise ValueError("依据须来自资料正文。")
-            unique(items[:index]+[edited]+items[index+1:])
-            if audit["ok"] is False and digest([edited[k] for k in ("answer","prompt","quotes")])==audit.get("original"):
-                raise ValueError("核验存在疑点，请修订题目、答案或知识依据，或重新生成。")
-            items[index]=dict(edited,approved=True)
-            st.rerun()
-        if b.button("保存为待审核",key="save"+token):
-            check(edited,kb,draft=True)
-            items[index]=dict(edited,approved=False)
-            st.rerun()
-        if c.button("删除本题",key="del"+token):
-            items.pop(index)
-            st.rerun()
-        with st.expander("重新生成本题"):
-            if paid("按原场景与类型重新生成",fee,token):
-                spec={k:q[k] for k in ("scene","tag","kind")}
-                replacement=generate(kb,prefs,[spec],items,api_key=current_key())
-                if not replacement:
-                    raise ValueError("未生成有效的新题，已保留原题。")
-                items[index]=replacement[0]
+ARCHIVE=ROOT/"data"/"merchants"/"datasets"
+
+
+def store_version(code,stage,body):
+    snapshot=dict(body=body,version=digest(body))
+    folder=ARCHIVE/digest(code)
+    target=folder/(stage+"-"+snapshot["version"]+".json")
+    try:
+        folder.mkdir(parents=True,exist_ok=True)
+        if not target.exists():
+            temp=folder/(secrets.token_hex(16)+".tmp")
+            temp.write_text(dump(snapshot),"utf8")
+            temp.replace(target)
+    except OSError:
+        raise ValueError("本次保存失败，题目仍在当前会话中。请勿刷新，稍后重试。") from None
+    return snapshot
+
+
+def recover():
+    pool=state.get("pool")
+    if pool and pool.get("items") and "restored" not in state:
+        # Preserve a pre-upgrade session even if the input widgets have reset.
+        active=state.setdefault("dataset_codes",{}).setdefault(state["pool_key"],secrets.token_hex(16))
+        if state.get("checkpoint")!=active:
+            store_version(active,"progress",pool)
+            state["checkpoint"]=active
+    with st.expander("恢复已保存的评测集"):
+        if pool and pool.get("items") and "restored" not in state:
+            if st.button("继续上次生成的评测集"):
+                state.update(restored=dict(body=pool,version=digest(pool)),restore_code=active)
                 st.rerun()
-    if st.button("发布黄金评测集",disabled=not all(x.get("approved") for x in items),type="primary"):
-        body=json.loads(dump(pool))
-        body["retained_scenes"]=dict(Counter(x["scene"] for x in items))
-        body["retained_types"]=dict(Counter(x["kind"] for x in items))
-        snapshot=dict(body=body,version=digest(body))
-        validate(snapshot)
-        state.setdefault("published",{})[snapshot["version"]]=snapshot
-        state["released"]=(key,snapshot["version"])
-        st.rerun()
+        code=st.text_input("恢复码",type="password",max_chars=32).strip()
+        backup=st.file_uploader("或上传初始集、黄金集备份",type=["json"])
+        if st.button("恢复评测集"):
+            if backup is not None:
+                snap=json.loads(backup.getvalue())
+                code=secrets.token_hex(16)
+            else:
+                if not re.fullmatch("[0-9a-f]{32}",code):
+                    raise ValueError("请输入有效恢复码或上传备份。")
+                folder=ARCHIVE/digest(code)
+                latest=max(folder.glob("*.json"),key=lambda f:f.stat().st_mtime_ns,default=None)
+                if latest is None:
+                    raise ValueError("未找到记录，请检查恢复码或上传备份。")
+                snap=json.loads(latest.read_text("utf8"))
+            body=snap["body"]
+            if snap["version"]!=digest(body) or body["prompt_version"]!=VERSION:
+                raise ValueError("备份版本或内容校验失败。")
+            if "retained_types" in body:
+                validate(snap)
+            else:
+                if not 1<=len(body["slots"])<=60 or len(body["items"])>len(body["slots"]):
+                    raise ValueError("备份题量无效。")
+                budget(knowledge(body["sources"]),12000)
+                body["items"]=eligible_rows(body)
+                if len(body["items"])+len(missing_slots(body["slots"],body["items"]))!=len(body["slots"]):
+                    raise ValueError("备份与题目配额不匹配。")
+            state.update(restored=snap,restore_code=code)
+            st.rerun()
+    if "restored" in state:
+        if st.button("返回新建评测"):
+            del state["restored"]
+            st.rerun()
+        snap=state["restored"]
+        if "retained_types" in snap["body"]:
+            st.caption("恢复码（仅供本人使用）")
+            st.code(state["restore_code"],language=None)
+            return store_version(state["restore_code"],"golden",snap["body"])
+        return finish(snap["body"],state["restore_code"])
+
+
+def finish(pool,code):
+    plan=pool["slots"]
+    prefs=pool["preferences"]
+    kb=knowledge(pool["sources"])
+    key=digest(code)
+    pool["items"]=eligible_rows(pool)
+    pool["generated"]=len(pool["items"])
+    if pool["items"]:
+        store_version(code,"progress",pool)
+    st.caption("恢复码仅供本人使用，请妥善保存。云端重建后请使用下载的备份恢复。")
+    st.code(code,language=None)
+    if pool["generated"]<len(plan):
+        if state.get("remaining_notice")==code:
+            st.warning(f"还有 {len(plan)-pool['generated']} 题未通过数量、原文或规则校验，继续时只补缺题。")
+        fee=price(GEN,budget(kb)+3500,6000)
+        batches=math.ceil((len(plan)-pool["generated"])/5)
+        limit=batches+2
+        st.caption(f"已保存 {pool['generated']} / {len(plan)} 题 · 缺题时最多额外调用 2 次。含补题预估约 {fee*limit:.3f} 元。")
+        if pool["items"]:
+            st.download_button("下载当前进度",dump(dict(body=pool,version=digest(pool))).encode(),"进度.json")
+        if paid("继续补齐候选题" if pool["generated"] else "生成候选题",fee*batches,"gen"+key+str(pool["generated"])):
+            bar=st.progress(pool["generated"]/len(plan))
+            for _ in range(limit):
+                remaining=missing_slots(plan,pool["items"])
+                if not remaining:
+                    break
+                rows=generate(kb,prefs,remaining[:5],pool["items"],api_key=current_key())
+                pool["items"].extend(eligible_rows(dict(pool,items=rows)))
+                pool["generated"]=len(pool["items"])
+                store_version(code,"progress",pool)
+                bar.progress(pool["generated"]/len(plan))
+            if pool["generated"]<len(plan):
+                state["remaining_notice"]=code
+            st.rerun()
+        return None
+    initial=store_version(code,"initial",pool)
+    st.download_button("下载初始评测集",dump(initial).encode(),"初始评测集.json")
+    body=dict(pool,release_mode="automatic",
+              retained_scenes=dict(Counter(x["scene"] for x in pool["items"])),
+              retained_types=dict(Counter(x["kind"] for x in pool["items"])))
+    validate(dict(body=body,version=digest(body)))
+    return store_version(code,"golden",body)
 
 
 def configure(docs,prefs):
@@ -266,43 +282,18 @@ def configure(docs,prefs):
         if not st.button("按新配置重建候选题"):
             return None
     if state.get("pool_key")!=key:
+        state.setdefault("dataset_codes",{})[key]=secrets.token_hex(16)
         state.update(pool_key=key,pool=dict(config,items=[],generated=0))
         state.pop("released",None)
     pool=state["pool"]
-    manual_review([q for q in pool["items"] if q["audit"].get("status")=="pending"])
-    fee=price(GEN,budget(kb)+3500,6000)
-    if pool["generated"]<len(plan):
-        batches=math.ceil((len(plan)-pool["generated"])/5)
-        limit=batches+2
-        if state.get("short_batch")==key:
-            st.warning(f"已保留 {pool['generated']} 题，仍缺 {len(plan)-pool['generated']} 题。继续时只补缺题。")
-        st.caption(f"已生成 {pool['generated']} / {len(plan)} 题 · 缺题时自动补齐，最多额外调用 2 次。含补题预估约 {fee*limit:.3f} 元。")
-        if paid("继续补齐候选题" if pool["generated"] else "生成候选题",
-                fee*batches,"gen"+key+str(pool["generated"])):
-            state.pop("short_batch",None)
-            bar=st.progress(pool["generated"]/len(plan))
-            for _ in range(limit):
-                remaining=missing_slots(plan,pool["items"])
-                if not remaining:
-                    break
-                rows=generate(kb,prefs,remaining[:5],pool["items"],api_key=current_key())
-                pool["items"].extend(rows)
-                pool["generated"]=len(pool["items"])
-                bar.progress(pool["generated"]/len(plan))
-            if pool["generated"]<len(plan):
-                state["short_batch"]=key
-            st.rerun()
-        return None
-    if state.get("released",(None,))[0]==key:
-        version=state["released"][1]
-        if st.button("继续编辑并创建新版本"):
-            del state["released"]
-            st.rerun()
-        return state["published"][version]
-    review(pool,kb,prefs,key,fee)
+    code=state.setdefault("dataset_codes",{}).setdefault(key,secrets.token_hex(16))
+    return finish(pool,code)
 
 
 def create():
+    restored=recover()
+    if "restored" in state:
+        return restored
     docs=sources()
     if not docs:
         return
@@ -319,20 +310,19 @@ def run(name,go):
     body=snapshot["body"]
     version=snapshot["version"]
     prefs=body["preferences"]
-    st.success(f"黄金评测集 · {version[:12]} · {len(items)} 题")
-    st.download_button("下载版本快照（含完整知识库，请妥善保管）",dump(snapshot).encode(),f"golden-{version[:12]}.json")
+    st.success(f"黄金评测集已保存 · {version[:12]} · {len(items)} 题")
+    st.download_button("下载黄金评测集（含完整知识库）",dump(snapshot).encode(),f"golden-{version[:12]}.json")
     with st.expander("核对版本与内容"):
         st.text(prefs)
         st.text(knowledge(body["sources"]))
-        st.dataframe([{"问题":q["prompt"],"参考答案":q["answer"],"评分规则":dump(q["rules"])} for q in body["items"]])
+        st.dataframe([{"问题":q["prompt"],"参考答案":q["answer"],"知识依据":"\n".join(q["quotes"]),"评分规则":dump(q["rules"])} for q in body["items"]],hide_index=True)
     available=[m for m in load_models(ROOT/"config/siliconflow.yaml") if m.enabled]
     models=st.multiselect("候选模型",[m.name for m in available],default=[m.name for m in available],format_func=model_name)
     if not models:
         return
     cost=estimate_cost(items,[m for m in available if m.name in models],prefs,snapshot=snapshot)
     st.write(f"预计评测费用 {cost['lower_cny']:.2f}—{cost['upper_cny']:.2f} 元")
-    confirmed=st.checkbox("确认使用此版本的知识库、客服指令及已审核的黄金评测集",key="reuse"+version)
-    if st.button("保存并前往执行评测",type="primary",disabled=not confirmed or not name.strip()):
+    if st.button("前往执行评测",type="primary",disabled=not name.strip()):
         from datetime import datetime,timezone
         draft=dict(enterprise=True,name=name.strip(),industry="企业客服",snapshot=snapshot,
             tests=[i.model_dump(mode="json") for i in items],knowledge=items[0].context,preferences=prefs,

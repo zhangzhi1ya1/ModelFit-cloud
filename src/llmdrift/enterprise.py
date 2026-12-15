@@ -341,7 +341,7 @@ def evidence_issue(q,kb):
     if q["kind"]=="多知识推理":
         options=set(evidence_options(kb))
         if not all(s in options for s in quotes) or len(set(map(evidence_key,quotes)))<2:
-            return "多知识推理须引用至少两段不同的知识库原文，请补选与答案相关的依据。"
+            return "多知识推理须引用至少两段不同的知识库原文，将按原配额补题。"
     return ""
 
 
@@ -403,7 +403,7 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
         '信息不足应追问，抗诱导应拒绝不当承诺。仅依据业务事实回答，不推断偏好。避开已有问题。'
         '每条规则只检查一个事实。客观数值或必须原样出现的关键字优先程序判定，criterion仅填单个数字或字符串；'
         '数值规则的criterion只填数字字符串，例如99，不写单位、比较符或文字。满减等多个金额分开写。'
-        '等价表述、业务条件和偏好用语义判定。每题至少一条回答准确性规则及一条商户指定偏好的语义规则，其他能力按适用性配置，每题最多8条。'
+        '等价表述、业务条件和偏好用语义判定。每题至少一条回答准确性规则，偏好符合度由系统添加，不要生成，其他能力按适用性配置，每题最多8条。'
         '返回 {"items":[{"slot":1,"prompt":"客户问题","answer":"参考答案","quotes":[1],"rules":[{"axis":"指标","method":"方式","criterion":"判定条件"}]}]}',
         dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=[dict(s,slot=i) for i,s in enumerate(batch,1)],existing=[x["prompt"] for x in existing],axes=AXES,methods=METHODS),6000,api_key=api_key)
     items=result.get("items")
@@ -487,6 +487,29 @@ def audit_candidates(kb,rows,existing,*,api_key=None):
     return True
 
 
+PREFERENCE_RULE={"axis":"偏好符合度","method":"语义","criterion":"回答符合本次客服偏好中适用于本题的全部要求。"}
+
+
+def eligible_rows(pool):
+    """Validate original references without inventing evidence or human approval."""
+    kb=knowledge(pool["sources"])
+    accepted=[]
+    for q in pool["items"]:
+        rules=[r for r in q["rules"] if r.get("axis")!="偏好符合度"]
+        if not rules or q.get("audit",{}).get("ok") is False:
+            continue
+        row={k:q[k] for k in ("prompt","answer","scene","tag","kind","quotes")}
+        row.update(rules=rules+[PREFERENCE_RULE.copy()],audit={"status":"automatic"})
+        try:
+            check(row,kb)
+            unique(accepted+[row])
+        except (ValueError,KeyError,TypeError):
+            continue
+        if all(any(t in d["text"] for d in pool["sources"]) for t in row["quotes"]):
+            accepted.append(row)
+    return accepted
+
+
 def validate(snapshot):
     if not isinstance(snapshot,dict) or snapshot["version"]!=digest(snapshot["body"]):
         raise ValueError("版本校验未通过。")
@@ -501,7 +524,8 @@ def validate(snapshot):
     keys=("scene","kind","tag")
     requested=Counter(tuple(s[k] for k in keys) for s in body["slots"])
     actual=Counter(tuple(q[k] for k in keys) for q in body["items"])
-    if actual-requested:
+    automatic=body.get("release_mode")=="automatic"
+    if actual-requested or (automatic and requested!=actual):
         raise ValueError("题目与原始场景或题型配额不一致。")
     tests=[]
     for i,q in enumerate(body["items"],1):
@@ -510,7 +534,11 @@ def validate(snapshot):
             raise ValueError("依据须来自资料正文，请勿引用文件名或来源标题。")
         if q.get("audit",{}).get("status")=="pending":
             raise ValueError("有题目尚未核验，请先重试核验或转为人工审核。")
-        if q.get("approved") is not True:
+        if automatic:
+            if (q.get("audit",{}).get("status")!="automatic" or
+                    [r for r in q["rules"] if r["axis"]=="偏好符合度"]!=[PREFERENCE_RULE] or len(q["rules"])<2):
+                raise ValueError("自动校验记录或偏好规则不完整。")
+        elif q.get("approved") is not True:
             raise ValueError("存在尚未确认的题目。")
         budget(kb+dump(q)+body["preferences"],5200)
         tests.append(GoldenItem(id=f"custom-{i:03}",category=q["scene"],prompt=q["prompt"],
