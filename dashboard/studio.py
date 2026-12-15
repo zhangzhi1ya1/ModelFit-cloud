@@ -12,7 +12,7 @@ from access_key import key_ready, current_key
 
 from llmdrift.config import load_models
 from llmdrift.cost_estimate import estimate_cost
-from llmdrift.enterprise import (axis_coverage,review_row,check_review_format,METHODS,evidence_options,missing_slots, AXES, TYPES, GEN, JUDGE, ROOT, VERSION, LIMIT,
+from llmdrift.enterprise import (align_kind,rule_suggestions,axis_coverage,review_row,check_review_format,METHODS,evidence_options,missing_slots, AXES, TYPES, GEN, JUDGE, ROOT, VERSION, LIMIT,
     budget, classify, digest, dump, generate, knowledge, price, recommend, slots, validate, passages, norm)
 from llmdrift.merchant import fetch_page, save_draft
 from llmdrift.uploads import SCENES
@@ -217,6 +217,8 @@ def review(pool,code,kb):
     count=sum(bool(q.get("approved")) for q in items)
     st.progress(count/len(items),text=f"已确认 {count} / {len(items)}")
     st.caption("各能力覆盖题数 · "+"、".join(f"{k} {v}" for k,v in axis_coverage(items).items()))
+    if any(q.get("requested_kind") for q in items):
+        st.caption("实际题型 · "+"、".join(f"{k} {n} 题" for k,n in Counter(q["kind"] for q in items).items()))
     pick="pick"+key
     if "next"+key in state:
         state[pick]=min(state.pop("next"+key),len(items)-1)
@@ -257,6 +259,10 @@ def review(pool,code,kb):
                 edited["rules"]=[r for i,r in enumerate(business) if i not in selected]+[q["rules"][-1]]
                 items[index]=dict(edited,approved=False)
                 persist(index)
+        extra=rule_suggestions(edited)
+        if extra and st.button("补充规则草稿 · "+"、".join(r["axis"] for r in extra),key="suggest"+token):
+            items[index]=dict(edited,rules=business+extra+[q["rules"][-1]],approved=False)
+            persist(index)
         changed=edited!=q
         a,b,c=st.columns(3)
         if a.button("确认本题",key="accept"+token,type="primary"):
@@ -276,13 +282,30 @@ def review(pool,code,kb):
             items.pop(index)
             persist(index)
         with st.expander("重新生成本题"):
-            if paid("按原场景与类型重新生成",price(GEN,budget(kb)+3500,6000),token):
+            if changed:
+                st.caption("请先保存当前修改。")
+            elif paid("按当前场景重新生成",price(GEN,budget(kb)+3500,6000),token):
                 spec={k:q[k] for k in ("scene","tag","kind")}
-                rows=generate(kb,pool["preferences"],[spec],items,api_key=current_key())
-                if not rows:
-                    raise ValueError("未生成新题，原题已保留。")
-                items[index]=review_row(rows[0])
-                persist(index)
+                try:
+                    rows=generate(kb,pool["preferences"],[spec],items,api_key=current_key())
+                except ValueError as exc:
+                    st.error(f"{exc} 原题已保留。")
+                else:
+                    if not rows or not rows[0]["quotes"]:
+                        st.warning("未返回有原文依据的新题，原题已保留。")
+                    else:
+                        replacement=align_kind(review_row(rows[0]),kb)
+                        if q.get("requested_kind"):
+                            replacement["requested_kind"]=q["requested_kind"]
+                        items[index]=replacement
+                        persist(index)
+    if not changed:
+        pending=[(row,rule_suggestions(row)) for row in items if not row.get("approved")]
+        pending=[(row,extra) for row,extra in pending if extra]
+        if len(pending)>1 and st.button(f"为 {len(pending)} 道待审核题补充缺失的忠实度、合规性规则"):
+            for row,extra in pending:
+                row["rules"][-1:-1]=extra
+            persist(index)
     if changed and len(items)<len(pool["slots"]):
         st.caption("请先保存或确认当前修改，再补充题目。")
     else:
@@ -306,6 +329,8 @@ def finish(pool,code):
             pool.pop(field,None)
         pool["items"]=[review_row(q) for q in pool["items"]]
         pool["generated"]=len(pool["items"])
+    if "retained_types" not in pool:
+        pool["items"]=[align_kind(q,kb) for q in pool["items"]]
     st.caption("恢复码仅供本人使用，请妥善保存。云端重建后请使用下载的备份恢复。")
     st.code(code,language=None)
     if not pool.get("review_started") and pool["generated"]<len(plan):
@@ -385,8 +410,7 @@ def configure(docs,prefs):
     with b:
         types=quotas("问题类型",dict(zip(TYPES,[10,7,5,4,4])),"types"+kid)
     if types.get("多知识推理",0) and len(evidence_options(kb))<2:
-        st.warning("知识库不足两段不同原文。请补充独立业务事实，或将多知识推理设为 0 并把题数分配到其他类型。")
-        return None
+        st.caption("知识库不足两段不同原文，多知识推理配额将用于单段可回答的题目。")
     plan=slots(scenes,types,tags)
     config=dict(sources=docs,preferences=prefs,tags=tags,scenes=scenes,types=types,prompt_version=VERSION,
                 generator=GEN.model,judge=JUDGE.model,slots=plan)
@@ -426,11 +450,20 @@ def run(name,go):
     prefs=body["preferences"]
     st.success(f"黄金评测集已保存 · {version[:12]} · {len(items)} 题")
     st.download_button("下载黄金评测集（含完整知识库）",dump(snapshot).encode(),f"golden-{version[:12]}.json")
-    if len(body["items"])<len(body["slots"]) and body.get("release_mode")=="manual":
-        if st.button("补充题目并创建新版本"):
+    if body.get("release_mode")=="manual":
+        extend=len(body["items"])<len(body["slots"]) and st.button("补充题目并创建新版本")
+        suggest=any(rule_suggestions(q) for q in body["items"]) and st.button("补充忠实度、合规性规则并创建新版本")
+        if extend or suggest:
             working=json.loads(dump(body))
             for field in ("retained_types","retained_scenes","release_mode"):
                 working.pop(field,None)
+            if suggest:
+                for row in working["items"]:
+                    extra=rule_suggestions(row)
+                    if extra:
+                        row["rules"][-1:-1]=extra
+                        row["approved"]=False
+            working.pop("initial_version",None)
             working["review_started"]=True
             state.update(restored=dict(body=working,version=digest(working)),restore_code=secrets.token_hex(16))
             st.rerun()
