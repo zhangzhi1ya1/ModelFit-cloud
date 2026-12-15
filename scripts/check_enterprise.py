@@ -89,18 +89,18 @@ def run():
     assert abs(e.ranking(scores,dict.fromkeys(e.AXES,20)).iloc[0]-2/3)<1e-9
     assert e.abilities([]).empty
     with patch.object(e,"ask",side_effect=[{"items":[q]},{"reviews":[dict(ok=True,reason="单元检查")]}]):
-        assert e.generate(kb,"简洁",spec,[])[0]["audit"]["ok"]
+        assert e.generate(kb,"简洁",spec,[],manual=False)[0]["audit"]["ok"]
     batch=[dict(q,rules=[dict(numeric,criterion="99元"),q["rules"][1]]),
            dict(q,prompt="买两件可以参加满减吗？",rules=[dict(numeric,criterion="满199减20"),q["rules"][1]])]
     with patch.object(e,"ask",side_effect=[{"items":batch},{"reviews":[dict(ok=True,reason="测试")]*2}]):
-        candidates=e.generate(kb,"简洁",spec*2,[])
+        candidates=e.generate(kb,"简洁",spec*2,[],manual=False)
         assert len(candidates)==2 and candidates[0]["rules"][0]["criterion"]=="99"
         assert candidates[1]["rule_notes"] and not candidates[1].get("approved")
     multi=dict(spec[0],kind="多知识推理")
     valid=dict(q,quotes=[1,2])
     with patch.object(e,"ask",side_effect=[{"items":[dict(q,quotes=[1,1]),dict(valid,prompt="上海实付99元可以包邮吗？")]},
         {"reviews":[dict(ok=True,reason="测试")]}]) as calls:
-        pair=e.generate(kb,"简洁",[multi,multi],[])
+        pair=e.generate(kb,"简洁",[multi,multi],[],manual=False)
         assert pair[0]["audit"]["status"]=="manual" and pair[1]["audit"]["ok"]
         ensure_rejected(lambda:e.check(pair[0],kb))
         e.check(pair[1],kb)
@@ -108,11 +108,18 @@ def run():
     ensure_rejected(lambda:e.check(dict(pair[1],quotes=["实付满99元包邮。","99元包邮"]),kb))
     assert len(e.evidence_options("满99元包邮。满 99 元包邮！"))==1
     with patch.object(e,"ask",side_effect=[{"items":[valid]},ValueError("503")]) as calls:
-        waiting=e.generate(kb,"简洁",[multi],[])
+        waiting=e.generate(kb,"简洁",[multi],[],manual=False)
         assert calls.call_count==2 and waiting[0]["audit"]["status"]=="pending"
     with patch.object(e,"ask",return_value={"reviews":[dict(ok=True,reason="测试")]}) as retry:
         assert e.audit_candidates(kb,waiting,[])
         assert retry.call_count==1 and retry.call_args.args[3]==e.JUDGE
+    with patch.object(e,"ask",return_value={"items":[dict(valid,slot=2),dict(q,slot=1),dict(q,slot=4),dict(q,slot=2)]}) as gen:
+        partial=e.generate(kb,"简洁",spec+[multi],[])
+        assert gen.call_count==1 and len(partial)==1 and partial[0]["kind"]=="多知识推理"
+        assert partial[0]["audit"]["status"]=="manual" and e.missing_slots(spec+[multi],partial)==spec
+    with patch.object(e,"ask",return_value={"items":[dict(q,prompt="包邮地区有哪些？"),valid]}):
+        extra=e.generate(kb,"简洁",spec,partial)
+        assert len(extra)==1 and not e.missing_slots(spec+[multi],partial+extra)
     with patch.object(e,"ask",return_value={"items":[valid]}) as manual:
         assert e.generate(kb,"简洁",[multi],[],manual=True)[0]["audit"]["status"]=="manual"
         assert manual.call_count==1
@@ -140,7 +147,7 @@ def run():
         next(b for b in app.button if b.label=="查看报告").click().run()
         assert not app.exception and len(app.tabs)==5
         import studio
-        with patch.object(studio,"paid",side_effect=lambda label,*args: "重新" not in label),patch.object(studio,"classify",return_value=tags),patch.object(studio,"generate",return_value=[pair[0]]):
+        with patch.object(studio,"paid",side_effect=lambda label,*args: "重新" not in label),patch.object(studio,"classify",return_value=tags),patch.object(studio,"generate",side_effect=[[],[pair[0]]]) as gen_ui:
             app=AppTest.from_file(str(root/"dashboard/modelfit.py"),default_timeout=35).run()
             app.text_area[1].set_value(docs[0]["text"]).run()
             for widget in app.selectbox:
@@ -148,6 +155,7 @@ def run():
             with patch.object(studio,"slots",return_value=[multi]):
                 app.run()
 
+                assert gen_ui.call_count==2 and not app.toggle
                 assert not app.exception and any(b.label=="确认本题" for b in app.button)
                 assert next(b for b in app.button if b.label=="发布黄金评测集").disabled
                 app.checkbox[0].check().run()

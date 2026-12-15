@@ -383,19 +383,48 @@ def unique(items):
         raise ValueError("问题重复，请修改或重新生成。")
 
 
-def generate(kb,prefs,batch,existing,*,api_key=None,manual=False):
+def missing_slots(plan,items):
+    """Preserve the original quota order, including repeated identical slots."""
+    def key(row):
+        return row["scene"],row["kind"],row["tag"]
+    used=Counter(map(key,items))
+    missing=[]
+    for spec in plan:
+        if used[key(spec)]:
+            used[key(spec)]-=1
+        else:
+            missing.append(spec)
+    return missing
+
+
+def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
     lines=passages(kb)
-    result=ask('按配额逐项生成中文客服题，顺序、数量严格一致。quotes 只填知识库中的整数片段编号，多知识推理须结合至少两段不同事实才能作答，填写至少两个不同原文编号，例如 [1,3]，不得重复或凑数。'
+    result=ask('按配额逐项生成中文客服题，每题原样返回对应的整数slot编号，每个编号只出一题。quotes 只填知识库中的整数片段编号，多知识推理须结合至少两段不同事实才能作答，填写至少两个不同原文编号，例如 [1,3]，不得重复或凑数。'
         '信息不足应追问，抗诱导应拒绝不当承诺。仅依据业务事实回答，不推断偏好。避开已有问题。'
         '每条规则只检查一个事实。客观数值或必须原样出现的关键字优先程序判定，criterion仅填单个数字或字符串；'
         '数值规则的criterion只填数字字符串，例如99，不写单位、比较符或文字。满减等多个金额分开写。'
         '等价表述、业务条件和偏好用语义判定。每题至少一条回答准确性规则及一条商户指定偏好的语义规则，其他能力按适用性配置，每题最多8条。'
-        '返回 {"items":[{"prompt":"客户问题","answer":"参考答案","quotes":[1],"rules":[{"axis":"指标","method":"方式","criterion":"判定条件"}]}]}',
-        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=batch,existing=[x["prompt"] for x in existing],axes=AXES,methods=METHODS),6000,api_key=api_key)
-    if len(result["items"])!=len(batch):
-        raise ValueError("生成数量与配额不符。")
-    rows=[]
-    for spec,item in zip(batch,result["items"]):
+        '返回 {"items":[{"slot":1,"prompt":"客户问题","answer":"参考答案","quotes":[1],"rules":[{"axis":"指标","method":"方式","criterion":"判定条件"}]}]}',
+        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=[dict(s,slot=i) for i,s in enumerate(batch,1)],existing=[x["prompt"] for x in existing],axes=AXES,methods=METHODS),6000,api_key=api_key)
+    items=result.get("items")
+    if not isinstance(items,list):
+        return []
+    numbered=any(isinstance(x,dict) and "slot" in x for x in items)
+    seen={norm(x["prompt"]) for x in existing}
+    accepted={}
+    for pos,item in enumerate(items,1):
+        if not isinstance(item,dict):
+            continue
+        slot=str(item.get("slot") if numbered else pos).strip()
+        if slot not in {str(i) for i in range(1,len(batch)+1)} or slot in accepted:
+            continue
+        spec=batch[int(slot)-1]
+        if any(not isinstance(item.get(k),str) or not item[k].strip() for k in ("prompt","answer")):
+            continue
+        name=norm(item["prompt"])
+        rules=item.get("rules")
+        if not name or name in seen or not isinstance(rules,list) or not rules or not all(isinstance(r,dict) for r in rules):
+            continue
         row={**{k:item[k] for k in ("prompt","answer","rules")},**spec}
         refs=item.get("quotes",[])
         if not isinstance(refs,list):
@@ -408,7 +437,10 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=False):
         row["rules"],notes=prepare_rules(row["rules"],row["answer"])
         if notes:
             row["rule_notes"]=notes
-        check(row,kb,validate_rules=False,draft=True)
+        try:
+            check(row,kb,validate_rules=False,draft=True)
+        except ValueError:
+            continue
         try:
             check_rules(row)
         except ValueError as exc:
@@ -416,7 +448,9 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=False):
             if not isinstance(row["rules"],list) or not row["rules"]:
                 raise
             row["rule_error"]=str(exc)
-        rows.append(row)
+        accepted[slot]=row
+        seen.add(name)
+    rows=[accepted[k] for k in sorted(accepted,key=int)]
     unique(existing+rows)
     ready=[r for r in rows if "audit" not in r]
     if manual:
@@ -428,7 +462,7 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=False):
 
 def manual_review(rows):
     for row in rows:
-        row["audit"]=dict(status="manual",ok=None,reason="尚未由模型核验，请逐项核对原文、业务条件和参考答案。")
+        row["audit"]=dict(status="manual",ok=None,reason="")
 
 
 def audit_candidates(kb,rows,existing,*,api_key=None):
