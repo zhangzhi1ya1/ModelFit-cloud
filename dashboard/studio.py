@@ -13,7 +13,7 @@ from access_key import key_ready, current_key
 from llmdrift.config import load_models
 from llmdrift.cost_estimate import estimate_cost
 from llmdrift.enterprise import (align_kind,question_rules,QUESTION_AXES,axis_coverage,review_row,check_review_format,METHODS,evidence_options,missing_slots, AXES, TYPES, GEN, JUDGE, ROOT, VERSION, LIMIT,
-    budget, classify, digest, dump, generate, knowledge, price, recommend, slots, validate, passages, norm)
+    budget, classify, digest, dump, generate, dedup_fee, knowledge, price, recommend, slots, validate, passages, norm)
 from llmdrift.merchant import fetch_page, save_draft
 from llmdrift.uploads import SCENES
 from presentation import model_name
@@ -190,18 +190,18 @@ def supplement(pool,code,kb):
     st.markdown(f"**补充题目 · 当前 {len(items)} 题，目标 {len(pool['slots'])} 题**")
     st.caption("待补题型 · "+"、".join(f"{kind} {n} 题" for kind,n in Counter(s["kind"] for s in missing).items()))
     # One slot per request avoids ambiguous slot mapping; no hidden paid retries.
-    fee=price(GEN,budget(kb)+3500,6000)*len(missing)
+    fee=dedup_fee(kb,items)*len(missing)
     report_key="fillreport"+digest(code)
     if paid(f"补充生成 {len(missing)} 题",fee,"fill"+digest([code,items])):
         start=len(items)
-        avoid=[{"prompt":p,"rules":[]} for p in state.get("excluded"+digest(code),[])]
+        avoid=[{"prompt":p,"rules":[]} for p in dict.fromkeys(pool.get("excluded_questions",[])+state.get("excluded"+digest(code),[]))]
         report=[]
         bar=st.progress(0)
         for pos,spec in enumerate(missing,1):
             details={}
             with st.spinner(f"正在补充 {pos}/{len(missing)}：{spec['kind']} · {spec['tag']}"):
                 try:
-                    rows=generate(kb,pool["preferences"],[spec],items+avoid,api_key=current_key())
+                    rows=generate(kb,pool["preferences"],[spec],items+avoid,api_key=current_key(),diagnostics=details)
                 except ValueError as exc:
                     rows=[]
                     details["失败原因"]=str(exc)
@@ -289,16 +289,17 @@ def review(pool,code,kb):
             items[index]=dict(edited,approved=False)
             persist(index)
         if c.button("删除本题",key="del"+token):
+            pool.setdefault("excluded_questions",[]).append(items[index]["prompt"])
             state.setdefault("excluded"+key,[]).append(items[index]["prompt"])
             items.pop(index)
             persist(index)
         with st.expander("重新生成本题"):
             if changed:
                 st.caption("请先保存当前修改。")
-            elif paid("按当前场景重新生成",price(GEN,budget(kb)+3500,6000),token):
+            elif paid("按当前场景重新生成",dedup_fee(kb,items),token):
                 spec={k:q[k] for k in ("scene","tag","kind")}
                 try:
-                    rows=generate(kb,pool["preferences"],[spec],items,api_key=current_key())
+                    rows=generate(kb,pool["preferences"],[spec],items+[{"prompt":p,"rules":[]} for p in pool.get("excluded_questions",[])],api_key=current_key())
                 except ValueError as exc:
                     st.error(f"{exc} 原题已保留。")
                 else:
@@ -342,9 +343,11 @@ def finish(pool,code):
     st.caption("恢复码仅供本人使用，请妥善保存。云端重建后请使用下载的备份恢复。")
     st.code(code,language=None)
     if not pool.get("review_started") and pool["generated"]<len(plan):
-        fee=price(GEN,budget(kb)+3500,6000)
+        fee=dedup_fee(kb,pool["items"])
         batches=math.ceil((len(plan)-pool["generated"])/5)
         st.caption(f"已保存 {pool['generated']} / {len(plan)} 题")
+        if state.get("dedup_initial"+key):
+            st.write(state["dedup_initial"+key])
         if pool["items"]:
             st.download_button("下载当前进度",dump(dict(body=pool,version=digest(pool))).encode(),"进度.json")
             if st.button("审核已有题目"):
@@ -354,7 +357,13 @@ def finish(pool,code):
             bar=st.progress(pool["generated"]/len(plan))
             for _ in range(batches):
                 remaining=missing_slots(plan,pool["items"])
-                rows=generate(kb,pool["preferences"],remaining[:5],pool["items"],api_key=current_key())
+                if not remaining:
+                    break
+                details={}
+                rows=generate(kb,pool["preferences"],remaining[:5],pool["items"],api_key=current_key(),diagnostics=details)
+                state["dedup_initial"+key]=details
+                if not rows:
+                    break
                 pool["items"].extend(review_row(q) for q in rows)
                 pool["generated"]=len(pool["items"])
                 store_version(code,"progress",pool)

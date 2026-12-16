@@ -420,6 +420,51 @@ def axis_coverage(items):
     return {axis:sum(any(r.get("axis")==axis for r in q["rules"]) for q in items) for axis in QUESTION_AXES}
 
 
+def dedup_context(rows):
+    return [{k:r[k] for k in ("prompt","answer","kind","scene","tag","rules") if k in r} for r in rows]
+
+
+def dedup_fee(kb, existing):
+    # Estimate one generation and one semantic verification per batch.
+    n=budget(kb)+3500+estimate_tokens(dump(dedup_context(existing)))
+    return price(GEN,n,6000)+price(JUDGE,n+6000,2000)
+
+
+def semantic_dedup(rows, existing, *, api_key=None, note=lambda reason: None):
+    if not rows or (not existing and len(rows)==1):
+        return rows
+    # Compare every candidate with all earlier questions, not just lexical matches.
+    try:
+        result=ask('你是客服评测集去重裁判。逐题比较候选题与全部历史题及此前候选题。'
+            '业务意图、考查事实、限定条件及所需回答实质相同即重复；同义改写、无关背景、仅换措辞均重复。'
+            '不同必要条件、政策例外、计算任务或推理目标可保留。历史题可能只有问题文本。'
+            '每个候选题必须返回一次，id为从1开始的候选编号。duplicate为布尔值；reason简述依据及匹配题目。'
+            '返回 {"reviews":[{"id":1,"duplicate":false,"reason":"理由"}]}。',
+            dict(existing=dedup_context(existing), candidates=[dict(id=i,**r) for i,r in enumerate(dedup_context(rows),1)]),
+            2000,JUDGE,api_key=api_key)
+        reviews=result.get("reviews") if isinstance(result,dict) else None
+        if not isinstance(reviews,list) or len(reviews)!=len(rows):
+            raise ValueError("去重裁判返回数量不符")
+        by_id={}
+        for r in reviews:
+            if not isinstance(r,dict) or type(r.get("id")) is not int or type(r.get("duplicate")) is not bool or not isinstance(r.get("reason"),str) or not r["reason"].strip() or r["id"] in by_id:
+                raise ValueError("去重裁判返回格式异常")
+            by_id[r["id"]]=r
+        if set(by_id)!=set(range(1,len(rows)+1)):
+            raise ValueError("去重裁判编号异常")
+    except ValueError:
+        note("语义去重失败，本批未加入，请手动重试")
+        return []
+    kept=[]
+    for i,row in enumerate(rows,1):
+        if by_id[i]["duplicate"]:
+            note("语义重复")
+            note("重复原因："+by_id[i]["reason"][:180])
+        else:
+            kept.append(row)
+    return kept
+
+
 def generate(kb,prefs,batch,existing,*,api_key=None,manual=True,diagnostics=None):
     def note(reason):
         if diagnostics is not None:
@@ -433,14 +478,14 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True,diagnostics=None
         target["required_axes"]=["回答准确性"]
         targets.append(target)
     result=ask('按配额逐项生成中文客服题，每题原样返回对应的整数slot编号，每个编号只出一题。quotes 只填知识库中的整数片段编号，多知识推理须结合至少两段不同事实才能作答，填写至少两个不同原文编号，例如 [1,3]，不得重复或凑数。'
-        '若没有两条相关事实，改出单段即可回答的事实问答或条件判断，只引用实际需要的原文。信息不足应追问，抗诱导应拒绝不当承诺。仅依据业务事实回答，不推断偏好。避开已有问题。仅生成一题时换一个咨询角度，必须输出一个新问题，slot固定为1。'
+        '若没有两条相关事实，改出单段即可回答的事实问答或条件判断，只引用实际需要的原文。信息不足应追问，抗诱导应拒绝不当承诺。仅依据业务事实回答，不推断偏好。分析已有题目的意图、事实、条件、答案及规则，禁止同义改写或仅添加无关背景。优先未覆盖的事实、例外和推理任务。同一知识依据仅在考查目标实质不同时复用。知识不足时允许返回空列表，不强行凑数。单题slot固定为1。'
         '每条规则只检查一个事实。客观数值或必须原样出现的关键字优先程序判定，criterion仅填单个数字或字符串；'
         '数值规则的criterion只填数字字符串，例如99，不写单位、比较符或文字。满减等多个金额分开写。'
         '只生成回答准确性和回答完整性两类规则。准确性检查结论、事实或计算，每题至少一条。完整性检查必要条件、步骤或追问，有适用要求时逐项列出。'
         '参考答案遵循preferences，不生成偏好、忠实度、合规性或可信度规则。等价表达用语义判定，不重复考查同一事实，每题最多8条。'
         '返回 {"items":[{"slot":1,"prompt":"客户问题","answer":"参考答案","quotes":[1],"rules":[{"axis":"指标","method":"方式","criterion":"判定条件"}]}]}',
-        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=targets,existing=[x["prompt"] for x in existing],coverage=axis_coverage(existing),axes=QUESTION_AXES,methods=METHODS),6000,api_key=api_key)
-    items=result.get("items")
+        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=targets,existing=dedup_context(existing),coverage=axis_coverage(existing),axes=QUESTION_AXES,methods=METHODS),6000,api_key=api_key)
+    items=result.get("items") if isinstance(result,dict) else None
     if not isinstance(items,list):
         note("返回缺少 items 列表")
         return []
@@ -504,7 +549,8 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True,diagnostics=None
         accepted[slot]=row
         seen.add(name)
     rows=[accepted[k] for k in sorted(accepted,key=int)]
-    unique(existing+rows)
+    rows=semantic_dedup(rows,existing,api_key=api_key,note=note)
+    unique(rows)
     ready=[r for r in rows if "audit" not in r]
     if not manual and ready:
         audit_candidates(kb,ready,existing,api_key=api_key)
