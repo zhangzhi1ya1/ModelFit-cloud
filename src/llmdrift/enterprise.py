@@ -443,16 +443,37 @@ def plan_questions(kb, prefs, targets, existing, *, api_key=None):
         dict(knowledge=kb, preferences=prefs, slots=targets, existing=dedup_context(existing)),
         2000,api_key=api_key)
     plans=result.get("plans") if isinstance(result,dict) else None
+    if isinstance(plans,dict):
+        plans=[plans] if "angle" in plans else list(plans.values())
     if not isinstance(plans,list):
-        raise ValueError("出题规划返回格式异常，未自动重试。")
+        plans=[]
+    def text_field(value):
+        if isinstance(value,str):
+            return value.strip()
+        if isinstance(value,(list,dict)) and value:
+            return dump(value)
+        if type(value) in (int,float):
+            return str(value)
+        return ""
     by_slot={}
     for plan in plans:
-        if not isinstance(plan,dict) or type(plan.get("slot")) is not int or plan["slot"] in by_slot or not all(isinstance(plan.get(k),str) and plan[k].strip() for k in ("angle","conditions","basis","difference")):
-            raise ValueError("出题规划字段异常，未自动重试。")
-        by_slot[plan["slot"]]=plan
-    if set(by_slot)!=set(range(1,len(targets)+1)):
-        raise ValueError("出题规划配额不完整，未自动重试。")
-    return [by_slot[i] for i in range(1,len(targets)+1)]
+        if not isinstance(plan,dict):
+            continue
+        slot=plan.get("slot")
+        if isinstance(slot,str) and slot.strip().isdigit():
+            slot=int(slot.strip())
+        if slot is None and len(targets)==1 and len(plans)==1:
+            slot=1
+        if type(slot) is not int or not 1<=slot<=len(targets) or slot in by_slot:
+            continue
+        angle=text_field(plan.get("angle"))
+        if not angle:
+            continue
+        by_slot[slot]={"slot":slot,"angle":angle,
+            "conditions":text_field(plan.get("conditions")) or "根据指定题型和知识库确定必要条件",
+            "basis":text_field(plan.get("basis")) or "从完整知识库定位真实依据",
+            "difference":text_field(plan.get("difference")) or "出题前对照历史题目，选择实质不同的考查任务"}
+    return [by_slot.get(i,{"slot":i,"angle":"先分析历史覆盖，再为本固定配额构思至少三个不同方向并选择未覆盖方向","conditions":"按固定题型确定条件","basis":"从完整知识库定位依据","difference":"排除历史及本批已覆盖的事实、条件和推理任务"}) for i in range(1,len(targets)+1)]
 
 
 def generate(kb,prefs,batch,existing,*,api_key=None,manual=True,diagnostics=None):
