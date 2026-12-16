@@ -421,48 +421,38 @@ def axis_coverage(items):
 
 
 def dedup_context(rows):
-    return [{k:r[k] for k in ("prompt","answer","kind","scene","tag","rules") if k in r} for r in rows]
+    return [{k:r[k] for k in ("prompt","answer","kind","scene","tag","rules","quotes") if k in r} for r in rows]
 
 
 def dedup_fee(kb, existing):
-    # Estimate one generation and one semantic verification per batch.
+    # Estimate one planning and one generation request per batch.
     n=budget(kb)+3500+estimate_tokens(dump(dedup_context(existing)))
-    return price(GEN,n,6000)+price(JUDGE,n+6000,2000)
+    return price(GEN,n+2000,6000)+price(GEN,n,2000)
 
 
-def semantic_dedup(rows, existing, *, api_key=None, note=lambda reason: None):
-    if not rows or (not existing and len(rows)==1):
-        return rows
-    # Compare every candidate with all earlier questions, not just lexical matches.
-    try:
-        result=ask('你是客服评测集去重裁判。逐题比较候选题与全部历史题及此前候选题。'
-            '业务意图、考查事实、限定条件及所需回答实质相同即重复；同义改写、无关背景、仅换措辞均重复。'
-            '不同必要条件、政策例外、计算任务或推理目标可保留。历史题可能只有问题文本。'
-            '每个候选题必须返回一次，id为从1开始的候选编号。duplicate为布尔值；reason简述依据及匹配题目。'
-            '返回 {"reviews":[{"id":1,"duplicate":false,"reason":"理由"}]}。',
-            dict(existing=dedup_context(existing), candidates=[dict(id=i,**r) for i,r in enumerate(dedup_context(rows),1)]),
-            2000,JUDGE,api_key=api_key)
-        reviews=result.get("reviews") if isinstance(result,dict) else None
-        if not isinstance(reviews,list) or len(reviews)!=len(rows):
-            raise ValueError("去重裁判返回数量不符")
-        by_id={}
-        for r in reviews:
-            if not isinstance(r,dict) or type(r.get("id")) is not int or type(r.get("duplicate")) is not bool or not isinstance(r.get("reason"),str) or not r["reason"].strip() or r["id"] in by_id:
-                raise ValueError("去重裁判返回格式异常")
-            by_id[r["id"]]=r
-        if set(by_id)!=set(range(1,len(rows)+1)):
-            raise ValueError("去重裁判编号异常")
-    except ValueError:
-        note("语义去重失败，本批未加入，请手动重试")
-        return []
-    kept=[]
-    for i,row in enumerate(rows,1):
-        if by_id[i]["duplicate"]:
-            note("语义重复")
-            note("重复原因："+by_id[i]["reason"][:180])
-        else:
-            kept.append(row)
-    return kept
+def plan_questions(kb, prefs, targets, existing, *, api_key=None):
+    """Plan distinct angles before drafting, without changing fixed quotas."""
+    result=ask(
+        '你是客服评测出题规划员，只规划考查方向，不写完整题目。逐项保留固定场景、标签和题型。'
+        '先分析全部历史问题及答案中的已覆盖事实、条件和推理任务，包括答案中的子事实。'
+        '逐个扫描完整知识库，针对每个固定标签寻找新的业务条件、例外、流程步骤、跨政策联系、计算或异常处理。'
+        '同一标签可以关联其他标签的知识，但核心必须仍属于指定标签。信息不足题必须设计真正缺少必要信息的咨询；多知识推理必须设计至少两个事实共同决定答案的任务。'
+        '每个slot先构思至少三个不同方向，排除与历史及本批已规划方向实质相同的方向，再选择最佳方向。'
+        '不要仅替换措辞、背景或抽取已考查答案中的子事实。不得虚构政策。'
+        '返回 {"plans":[{"slot":1,"angle":"新的考查目标","conditions":"关键条件或缺失信息","basis":"知识库依据及关联事实","difference":"与已有考查内容的实质区别"}]}。每个slot必须有一个规划。',
+        dict(knowledge=kb, preferences=prefs, slots=targets, existing=dedup_context(existing)),
+        2000,api_key=api_key)
+    plans=result.get("plans") if isinstance(result,dict) else None
+    if not isinstance(plans,list):
+        raise ValueError("出题规划返回格式异常，未自动重试。")
+    by_slot={}
+    for plan in plans:
+        if not isinstance(plan,dict) or type(plan.get("slot")) is not int or plan["slot"] in by_slot or not all(isinstance(plan.get(k),str) and plan[k].strip() for k in ("angle","conditions","basis","difference")):
+            raise ValueError("出题规划字段异常，未自动重试。")
+        by_slot[plan["slot"]]=plan
+    if set(by_slot)!=set(range(1,len(targets)+1)):
+        raise ValueError("出题规划配额不完整，未自动重试。")
+    return [by_slot[i] for i in range(1,len(targets)+1)]
 
 
 def generate(kb,prefs,batch,existing,*,api_key=None,manual=True,diagnostics=None):
@@ -477,14 +467,15 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True,diagnostics=None
             target["kind"]="事实问答"
         target["required_axes"]=["回答准确性"]
         targets.append(target)
-    result=ask('按配额逐项生成中文客服题，每题原样返回对应的整数slot编号，每个编号只出一题。quotes 只填知识库中的整数片段编号，多知识推理须结合至少两段不同事实才能作答，填写至少两个不同原文编号，例如 [1,3]，不得重复或凑数。'
-        '若没有两条相关事实，改出单段即可回答的事实问答或条件判断，只引用实际需要的原文。信息不足应追问，抗诱导应拒绝不当承诺。仅依据业务事实回答，不推断偏好。分析已有题目的意图、事实、条件、答案及规则，禁止同义改写或仅添加无关背景。优先未覆盖的事实、例外和推理任务。同一知识依据仅在考查目标实质不同时复用。知识不足时允许返回空列表，不强行凑数。单题slot固定为1。'
+    plans=plan_questions(kb,prefs,targets,existing,api_key=api_key)
+    result=ask('严格执行已提供的逐slot出题规划，保持固定场景、标签和题型，不得退回已有考查角度。出题前必须先完成覆盖分析与差异化规划。分析已有题目的业务意图、考查事实、适用条件和推理过程，将已覆盖的考查角度列为排除集合。全面遍历企业知识库，优先挖掘尚未覆盖的业务内容。主动从适用对象、渠道差异、时间边界、资格条件、商品状态、政策例外、办理流程、费用承担、数值计算、异常处理、信息不足、错误前提、抗诱导、权限边界和多知识组合等十五个维度拓展出题方向。允许考查同一知识点，但必须具有实质不同的考查目标、条件或推理过程。禁止同义改写和无关背景替换。每规划一道题，立即将其考查角度加入排除集合，再规划下一道题。充分挖掘知识库中的不同业务事实及合理条件组合，尽量完成全部题目配额，不得虚构业务政策。按配额逐项生成中文客服题，每题原样返回对应的整数slot编号，每个编号只出一题。quotes 只填知识库中的整数片段编号，多知识推理须结合至少两段不同事实才能作答，填写至少两个不同原文编号，例如 [1,3]，不得重复或凑数。'
+        '若没有两条相关事实，改出单段即可回答的事实问答或条件判断，只引用实际需要的原文。信息不足应追问，抗诱导应拒绝不当承诺。仅依据业务事实回答，不推断偏好。分析已有题目的意图、事实、条件、答案及规则，禁止同义改写或仅添加无关背景。优先未覆盖的事实、例外和推理任务。同一知识依据仅在考查目标实质不同时复用。优先完成规划中的全部配额；不得虚构知识库未提供的政策。单题slot固定为1。'
         '每条规则只检查一个事实。客观数值或必须原样出现的关键字优先程序判定，criterion仅填单个数字或字符串；'
         '数值规则的criterion只填数字字符串，例如99，不写单位、比较符或文字。满减等多个金额分开写。'
         '只生成回答准确性和回答完整性两类规则。准确性检查结论、事实或计算，每题至少一条。完整性检查必要条件、步骤或追问，有适用要求时逐项列出。'
         '参考答案遵循preferences，不生成偏好、忠实度、合规性或可信度规则。等价表达用语义判定，不重复考查同一事实，每题最多8条。'
         '返回 {"items":[{"slot":1,"prompt":"客户问题","answer":"参考答案","quotes":[1],"rules":[{"axis":"指标","method":"方式","criterion":"判定条件"}]}]}',
-        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=targets,existing=dedup_context(existing),coverage=axis_coverage(existing),axes=QUESTION_AXES,methods=METHODS),6000,api_key=api_key)
+        dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=targets,plans=plans,existing=dedup_context(existing),coverage=axis_coverage(existing),axes=QUESTION_AXES,methods=METHODS),6000,api_key=api_key)
     items=result.get("items") if isinstance(result,dict) else None
     if not isinstance(items,list):
         note("返回缺少 items 列表")
@@ -515,8 +506,11 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True,diagnostics=None
                 note("规则格式异常，保留待审核草稿")
                 rules=[]
             item["rules"]=rules=[r for r in rules if isinstance(r,dict) and r.get("axis") in QUESTION_AXES and r.get("method") in METHODS and isinstance(r.get("criterion"),str)]
-        if not name or name in seen or not isinstance(rules,list) or (not manual and not rules) or not all(isinstance(r,dict) for r in rules):
-            note("问题重复或为空，或规则无效")
+        if not name or name in seen:
+            note("问题为空或标准化文本完全重复")
+            continue
+        if not isinstance(rules,list) or (not manual and not rules) or not all(isinstance(r,dict) for r in rules):
+            note("规则格式无效")
             continue
         row={**{k:item[k] for k in ("prompt","answer","rules")},**spec}
         refs=item.get("quotes",[])
@@ -549,7 +543,6 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True,diagnostics=None
         accepted[slot]=row
         seen.add(name)
     rows=[accepted[k] for k in sorted(accepted,key=int)]
-    rows=semantic_dedup(rows,existing,api_key=api_key,note=note)
     unique(rows)
     ready=[r for r in rows if "audit" not in r]
     if not manual and ready:
@@ -563,7 +556,7 @@ def audit_candidates(kb,rows,existing,*,api_key=None):
     try:
         response=ask('逐题核对参考答案中每个业务事实是否得到所引知识支持，问题是否符合指定场景、标签与类型，'
             '多知识推理是否确实需要至少两条不同依据，引用是否与答案有关，有无语义重复。允许等价表达。不得补充政策。逐题按顺序返回 {"reviews":[{"ok":true,"reason":"简短理由"}]}。',
-            dict(knowledge=kb,items=payload,existing=[x["prompt"] for x in existing]),2000,JUDGE,api_key=api_key)
+            dict(knowledge=kb,items=payload,existing=[{k:x[k] for k in ("prompt","answer","kind","tag","rules","quotes") if k in x} for x in existing]),2000,JUDGE,api_key=api_key)
         reviews=response.get("reviews")
         if (not isinstance(reviews,list) or len(reviews)!=len(rows) or
                 any(not isinstance(x,dict) or type(x.get("ok")) is not bool or
