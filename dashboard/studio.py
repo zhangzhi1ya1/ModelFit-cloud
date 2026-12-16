@@ -201,7 +201,7 @@ def supplement(pool,code,kb):
             details={}
             with st.spinner(f"正在补充 {pos}/{len(missing)}：{spec['kind']} · {spec['tag']}"):
                 try:
-                    rows=generate(kb,pool["preferences"],[spec],items+avoid,api_key=current_key(),diagnostics=details)
+                    rows=generate(kb,pool["preferences"],[spec],items+avoid,api_key=current_key())
                 except ValueError as exc:
                     rows=[]
                     details["失败原因"]=str(exc)
