@@ -242,5 +242,5 @@ try:
     run(name,go)
 except ValueError as exc:
     st.error(str(exc) if type(exc) is ValueError else "资料格式或模型返回内容无效，请检查后重试。")
-except (KeyError,IndexError,TypeError,AttributeError,RecursionError):
-    st.error("资料、版本快照或模型返回字段不完整，请检查后重试。")
+except (KeyError,IndexError,TypeError,AttributeError,RecursionError) as exc:
+    st.exception(exc)
