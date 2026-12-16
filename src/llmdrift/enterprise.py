@@ -420,7 +420,10 @@ def axis_coverage(items):
     return {axis:sum(any(r.get("axis")==axis for r in q["rules"]) for q in items) for axis in QUESTION_AXES}
 
 
-def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
+def generate(kb,prefs,batch,existing,*,api_key=None,manual=True,diagnostics=None):
+    def note(reason):
+        if diagnostics is not None:
+            diagnostics[reason]=diagnostics.get(reason,0)+1
     lines=passages(kb)
     targets=[]
     for i,spec in enumerate(batch,1):
@@ -439,26 +442,36 @@ def generate(kb,prefs,batch,existing,*,api_key=None,manual=True):
         dict(knowledge={str(i):line for i,line in enumerate(lines,1)},preferences=prefs,slots=targets,existing=[x["prompt"] for x in existing],coverage=axis_coverage(existing),axes=QUESTION_AXES,methods=METHODS),6000,api_key=api_key)
     items=result.get("items")
     if not isinstance(items,list):
+        note("返回缺少 items 列表")
         return []
+    if diagnostics is not None:
+        diagnostics["模型返回题数"]=len(items)
     numbered=any(isinstance(x,dict) and "slot" in x for x in items)
     seen={norm(x["prompt"]) for x in existing}
     accepted={}
     for pos,item in enumerate(items,1):
         if not isinstance(item,dict):
+            note("题目不是对象")
             continue
         slot=str(item.get("slot") if numbered else pos).strip()
         if len(batch)==1 and len(items)==1:
             slot="1"
         if slot not in {str(i) for i in range(1,len(batch)+1)} or slot in accepted:
+            note("编号无效或重复")
             continue
         spec=batch[int(slot)-1]
         if any(not isinstance(item.get(k),str) or not item[k].strip() for k in ("prompt","answer")):
+            note("缺少问题或参考答案")
             continue
         name=norm(item["prompt"])
         rules=item.get("rules")
-        if manual and rules is None:
-            item["rules"]=rules=[]
+        if manual:
+            if not isinstance(rules,list):
+                note("规则格式异常，保留待审核草稿")
+                rules=[]
+            item["rules"]=rules=[r for r in rules if isinstance(r,dict) and r.get("axis") in QUESTION_AXES and r.get("method") in METHODS and isinstance(r.get("criterion"),str)]
         if not name or name in seen or not isinstance(rules,list) or (not manual and not rules) or not all(isinstance(r,dict) for r in rules):
+            note("问题重复或为空，或规则无效")
             continue
         row={**{k:item[k] for k in ("prompt","answer","rules")},**spec}
         refs=item.get("quotes",[])

@@ -184,23 +184,40 @@ def supplement(pool,code,kb):
     items=pool["items"]
     missing=missing_slots(pool["slots"],items)
     if not missing:
+        if state.get("fillreport"+digest(code)):
+            st.dataframe(state["fillreport"+digest(code)],hide_index=True,use_container_width=True)
         return
     st.markdown(f"**补充题目 · 当前 {len(items)} 题，目标 {len(pool['slots'])} 题**")
     st.caption("待补题型 · "+"、".join(f"{kind} {n} 题" for kind,n in Counter(s["kind"] for s in missing).items()))
-    fee=price(GEN,budget(kb)+3500,6000)*math.ceil(len(missing)/5)
+    # One slot per request avoids ambiguous slot mapping; no hidden paid retries.
+    fee=price(GEN,budget(kb)+3500,6000)*len(missing)
+    report_key="fillreport"+digest(code)
     if paid(f"补充生成 {len(missing)} 题",fee,"fill"+digest([code,items])):
         start=len(items)
         avoid=[{"prompt":p,"rules":[]} for p in state.get("excluded"+digest(code),[])]
-        for pos in range(0,len(missing),5):
-            rows=generate(kb,pool["preferences"],missing[pos:pos+5],items+avoid,api_key=current_key())
-            items.extend(review_row(q) for q in rows)
-            pool["generated"]=len(items)
-            store_version(code,"progress",pool)
-        if len(items)==start:
-            st.warning("本次未返回可加入的新题，已有题目和审核进度已保留。")
-            return
-        state["next"+digest(code)]=start
-        st.rerun()
+        report=[]
+        bar=st.progress(0)
+        for pos,spec in enumerate(missing,1):
+            details={}
+            with st.spinner(f"正在补充 {pos}/{len(missing)}：{spec['kind']} · {spec['tag']}"):
+                try:
+                    rows=generate(kb,pool["preferences"],[spec],items+avoid,api_key=current_key(),diagnostics=details)
+                except ValueError as exc:
+                    rows=[]
+                    details["失败原因"]=str(exc)
+                items.extend(review_row(q) for q in rows)
+                pool["generated"]=len(items)
+                report.append({"题型":spec["kind"],"标签":spec["tag"],"加入":len(rows),"详情":"；".join(f"{k}: {v}" for k,v in details.items()) or "无返回题目"})
+                state[report_key]=report
+                store_version(code,"progress",pool)
+            bar.progress(pos/len(missing))
+        if len(items)>start:
+            state["next"+digest(code)]=start
+            st.rerun()
+    if state.get(report_key):
+        report=state[report_key]
+        st.caption(f"上次补题：尝试 {len(report)} 次，加入 {sum(r['加入'] for r in report)} 题。已有审核进度已保留。")
+        st.dataframe(report,hide_index=True,use_container_width=True)
 
 
 def review(pool,code,kb):
