@@ -9,6 +9,21 @@ from filelock import FileLock, Timeout
 import streamlit as st
 
 
+def report_ready(folder):
+    import json
+    try:
+        meta=json.loads((folder/"metadata.json").read_text("utf8"))
+        if meta.get("source")!="real API": return False
+        with closing(sqlite3.connect((folder/"results.db").resolve().as_uri()+"?mode=ro",uri=True)) as conn:
+            row=conn.execute("SELECT status FROM runs WHERE run_id=?",(meta["run_id"],)).fetchone()
+            count=conn.execute("SELECT count(*) FROM results WHERE run_id=?",(meta["run_id"],)).fetchone()[0]
+        draft=json.loads((folder/"draft.json").read_text("utf8"))
+        pref=json.loads((folder/"preference.json").read_text("utf8"))
+        return bool(row and row[0]=="completed" and count>=len(draft["tests"])*len(draft["models"]) and isinstance(pref,list))
+    except (OSError,ValueError,KeyError,sqlite3.Error):
+        return False
+
+
 def busy(folder):
     try:
         with FileLock(folder/"execution.lock", timeout=0):
@@ -69,8 +84,8 @@ def monitor(folder,total,models):
     if not active and not busy(folder):
         st.session_state.pop(key,None)
         st.session_state.pop("timer-"+folder.name,None)
-        if (folder/"metadata.json").exists():
-            st.session_state.update(route="runs",search_name="")
+        if report_ready(folder):
+            st.session_state.update(route="runs",search_name="",query_input="")
         else:
             st.session_state["interrupted"]=folder.name
         st.rerun()

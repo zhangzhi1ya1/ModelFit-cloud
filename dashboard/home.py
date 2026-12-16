@@ -21,6 +21,7 @@ from llmdrift.text_service import ENTERPRISE_SCHEME
 from llmdrift.cost_estimate import estimate_cost
 from selection import get_data
 from presentation import model_name, text_zh
+from execution import report_ready
 
 st.set_page_config(page_title="ModelFit",layout="wide")
 st.markdown("""<style>
@@ -64,15 +65,30 @@ def inventory():
             if not d.get("enterprise"):
                 continue
             d["name"]=d.get("name") or d.get("scope") or folder.name
-            if (folder/"results.db").exists() and (folder/"metadata.json").exists():
-                if read(folder/"metadata.json").get("source")=="real API":
-                    catalog[str(folder)]=d
+            if report_ready(folder):
+                catalog[str(folder)]=d
             else:
                 drafts.append((folder,d))
         except (OSError,ValueError):
             st.warning("有一条本地记录无法读取，已跳过。")
     return catalog,drafts
 
+with st.sidebar.expander("恢复评测计划"):
+    recovery=st.text_input("计划恢复码",type="password")
+    if st.button("恢复计划"):
+        from hmac import compare_digest
+        parts=recovery.strip().split(".")
+        if len(parts)==2 and len(parts[0])==12 and all(c in "0123456789abcdef" for c in parts[0]):
+            target=ROOT/"data/merchants"/parts[0]
+            try:
+                expected=(target/"recovery.sha256").read_text("ascii")
+                if (target/"draft.json").exists() and compare_digest(expected,hashlib.sha256(parts[1].encode()).hexdigest()):
+                    own=st.session_state.setdefault("own_plans",[])
+                    if target.name not in own: own.append(target.name)
+                    st.session_state.update(route="runs" if report_ready(target) else "execute",search_name="",query_input="")
+                    st.rerun()
+            except OSError: pass
+        st.error("恢复码无效，或云端文件已不存在。")
 catalog,drafts=inventory()
 route=st.session_state.get("route","new")
 with st.sidebar:
@@ -106,7 +122,17 @@ if route=="execute":
         f"{plans[f]['name']} · {plans[f]['industry']} · {len(plans[f]['tests'])} 题 · {str(plans[f].get('created_at',''))[:19].replace('T',' ')}")
     d=plans[folder]
     job="job-"+folder.name
-    running=job in st.session_state or busy(folder)
+    process=st.session_state.get(job)
+    running=(process is not None and process.poll() is None) or busy(folder)
+    if not running: st.session_state.pop(job,None)
+    from secrets import token_urlsafe
+    recovery_key="recovery-"+folder.name
+    if recovery_key not in st.session_state:
+        secret=token_urlsafe(32)
+        (folder/"recovery.sha256").write_text(hashlib.sha256(secret.encode()).hexdigest(),"ascii")
+        st.session_state[recovery_key]=folder.name+"."+secret
+    st.caption("请保存恢复码；刷新或会话断开后可找回仍在服务器上的计划。新会话生成的新码会替换旧码。")
+    st.code(st.session_state[recovery_key])
 
     @st.dialog("删除计划")
     def confirm_delete(target):
@@ -165,8 +191,15 @@ if route=="execute":
     if running:
         monitor(folder,len(d["tests"])*len(candidates),len(candidates))
         st.stop()
-    if st.session_state.get("interrupted")==folder.name:
+    if st.session_state.get("interrupted")==folder.name or (folder/"execution-status.json").exists():
         st.error("评测未完成，请检查计划、密钥和账户余额。已有记录会保留。")
+    status_path=folder/"execution-status.json"
+    if status_path.exists():
+        try: st.caption("最近执行状态："+str(read(status_path).get("message","未知")))
+        except (OSError,ValueError): pass
+    if (folder/"metadata.json").exists():
+        st.error("报告标记存在但校验未通过。为避免重复收费，暂时禁止再次执行；请下载计划并联系维护者。")
+        st.stop()
     from access_key import key_ready, current_key
     if not key_ready():
         st.stop()
@@ -199,7 +232,11 @@ if route=="runs":
     term=st.session_state.get("search_name","").casefold()
     records=[]
     for source,d in catalog.items():
-        runs,frame,_=get_data(source)
+        try:
+            runs,frame,_=get_data(source)
+        except Exception as exc:
+            st.warning("报告读取失败："+d["name"]+"（"+type(exc).__name__+"）")
+            continue
         for run in runs.itertuples():
             if source=="archive" and run.run_id=="20261212T140119-3c2989-native-716645":
                 continue

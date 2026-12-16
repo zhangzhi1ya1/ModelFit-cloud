@@ -59,7 +59,19 @@ def main():
     from filelock import FileLock, Timeout
     try:
         with FileLock(path/'execution.lock', timeout=0):
-            execute_plan(path,draft,parser)
+            status=path/'execution-status.json'
+            def mark(message):
+                tmp=status.with_suffix('.tmp')
+                tmp.write_text(json.dumps({'message':message},ensure_ascii=False),'utf8')
+                tmp.replace(status)
+            mark('执行中')
+            try:
+                execute_plan(path,draft,parser)
+            except BaseException as exc:
+                mark('执行中断或失败：'+type(exc).__name__+(' / '+type(exc.__cause__).__name__ if exc.__cause__ else ''))
+                raise
+            else:
+                mark('报告已保存')
     except Timeout:
         parser.error('该计划正在执行，请勿重复提交')
 
@@ -79,7 +91,7 @@ def execute_plan(path,draft,parser):
     try:
         print(evaluate_merchant(path,draft['weights']))
     except Exception as exc:
-        parser.error('评测未完成，已保留本地记录。'+type(exc).__name__)
+        raise RuntimeError('评测未完成，已保留本地记录。'+type(exc).__name__) from exc
 
 
 if __name__=='__main__':

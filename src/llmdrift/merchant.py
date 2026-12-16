@@ -215,7 +215,9 @@ def evaluate_merchant(path,weights):
         scores.groupby(level="model").mean().to_csv(path/"abilities.csv",encoding="utf-8-sig")
         metadata.update(ability_axes=report_axes(pref),golden_version=draft["snapshot"]["version"],prompt_version=draft["snapshot"]["body"]["prompt_version"])
     metadata.update(scoring_scheme=draft.get('scoring_scheme'),source_weights=draft.get('source_weights'),cost_estimate=draft.get('cost_estimate'))
-    (path/'metadata.json').write_text(json.dumps(metadata,ensure_ascii=False,indent=2),encoding='utf-8')
+    temp=path/'metadata.tmp'
+    temp.write_text(json.dumps(metadata,ensure_ascii=False,indent=2),encoding='utf-8')
+    temp.replace(path/'metadata.json')
     return result.run_id
 
 
